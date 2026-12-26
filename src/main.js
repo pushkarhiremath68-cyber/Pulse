@@ -319,6 +319,7 @@ import {
     if (!track) return;
     if (window.PulsePlaybar && typeof window.PulsePlaybar.playTrack === 'function') {
       window.PulsePlaybar.playTrack(track, queue);
+    } else if (typeof window.loadTrackLyrics === 'function') {
       window.loadTrackLyrics(track);
     }
     const coverUrl = track.coverUrl || track.cover || (track.ytId ? `https://i.ytimg.com/vi/${track.ytId}/hqdefault.jpg` : 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80');
@@ -343,9 +344,11 @@ import {
   // ---------------------------------------------------------------------------
   // 1. REAL-TIME SYNCHRONIZED LYRICS (LRCLIB + KARAOKE HIGHLIGHTING + SEEK)
   // ---------------------------------------------------------------------------
+  let activeLyricsReqId = 0;
 
   window.loadTrackLyrics = async function(track) {
     if (!track) return;
+    const reqId = ++activeLyricsReqId;
     window.pulseState.currentTrack = track;
     window.pulseState.activeLyricIdx = -1;
 
@@ -365,6 +368,7 @@ import {
 
     try {
       const lyricsData = await getLyrics(track);
+      if (reqId !== activeLyricsReqId) return;
       window.pulseState.currentLyrics = lyricsData;
 
       if (!lyricsData || lyricsData.notFound || !lyricsData.lines || lyricsData.lines.length === 0) {

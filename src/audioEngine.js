@@ -133,7 +133,8 @@ import { resolvePipedAudioStream } from './extractorService.js';
       if (isLocalBackend) {
         return `${window.location.origin}/api/proxy-stream?url=${encodeURIComponent(url)}`;
       }
-      return `https://corsproxy.io/?url=${encodeURIComponent(url)}`;
+      // saavncdn.com natively serves Access-Control-Allow-Origin: * and HTTP 206 byte ranges
+      return url;
     }
 
     // 1. Local Backend /api/ytm/stream (ONLY when backend is available)
@@ -177,30 +178,41 @@ import { resolvePipedAudioStream } from './extractorService.js';
   /**
    * Universal Pure Native Audio Player Dispatcher
    */
+  let activeNativePlaySeq = 0;
+
   async function playTrackOnNativeAudio(track) {
     if (!track) return false;
+    const mySeq = ++activeNativePlaySeq;
     const audio = getAudioPlayer();
     connectAudioSource();
 
     const candidates = await resolveCandidates(track);
+    if (mySeq !== activeNativePlaySeq) return false;
     if (candidates.length === 0) {
       console.warn('[Pulse Pure Audio Engine] No valid audio candidates found for track:', track.title);
       return false;
     }
 
     for (const c of candidates) {
+      if (mySeq !== activeNativePlaySeq) return false;
       try {
         audio.pause();
         const playUrl = await getCachedAudioUrl(c.url);
-        audio.src = playUrl;
-        audio.load();
+        if (mySeq !== activeNativePlaySeq) return false;
+        if (audio.src !== playUrl) {
+          audio.src = playUrl;
+        } else {
+          audio.currentTime = 0;
+        }
         await audio.play();
+        if (mySeq !== activeNativePlaySeq) return false;
         console.log(`[Pulse Pure Audio Engine] Playing via ${c.label} (${c.codec}):`, c.url);
 
         // Cache for background/offline
         cacheAudioBlob(track.id, c.url);
         return true;
       } catch (err) {
+        if (err && err.name === 'AbortError') return false;
         console.warn(`[Pulse Pure Audio Engine] Candidate (${c.label}) failed, trying next:`, err.message);
       }
     }

@@ -416,21 +416,43 @@
 
     // Error event listener on HTMLAudioElement
     audioElement.addEventListener('error', async (e) => {
+      const err = audioElement.error;
+      const code = err ? err.code : 'UNKNOWN';
+
+      // Ignore aborts (MEDIA_ERR_ABORTED = 1) and empty-src resets during instant track switches
+      if (code === 1 || !audioElement.getAttribute('src')) {
+        return;
+      }
+      // Ignore audio errors when native engine is not the active player (e.g., YouTube is active)
+      if (window.PulsePlaybar && typeof window.PulsePlaybar.getActiveEngine === 'function' && window.PulsePlaybar.getActiveEngine() !== 'native') {
+        return;
+      }
+
       metrics.errorsIntercepted++;
       metrics.audioRecoveries++;
 
-      const err = audioElement.error;
-      const code = err ? err.code : 'UNKNOWN';
       const currentTrack = window.pulseState && window.pulseState.currentTrack;
 
       logJournal('AUDIO_ERROR', `HTMLAudio error code ${code}`, currentTrack ? currentTrack.title : 'No Track');
 
       if (!currentTrack) return;
 
+      // Defer failover when playbarController is already managing this load or handling the error
+      if (audioElement._pulseManagedLoadSessionId != null || (e && e._pulseHandledByPlaybar)) {
+        return;
+      }
+
+      const activeSession = window.PulsePlaybar?.getActiveSessionId?.();
+      const isStillCurrent = () => {
+        if (window.PulsePlaybar?.getActiveEngine?.() !== 'native') return false;
+        if (activeSession != null && window.PulsePlaybar?.getActiveSessionId?.() !== activeSession) return false;
+        return true;
+      };
+
       const trackKey = currentTrack.id || currentTrack.title;
       if (isCircuitTripped(trackKey, 3, 6000)) {
         logJournal('CIRCUIT_TRIPPED', trackKey, 'Gracefully advancing to next track');
-        if (window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
+        if (isStillCurrent() && window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
           window.PulsePlaybar.playNext();
         }
         return;
@@ -439,10 +461,10 @@
       // Recovery Attempt 1: YouTube Stream fallback
       const ytId = currentTrack.ytId || (currentTrack.id && String(currentTrack.id).startsWith('ytm-') ? String(currentTrack.id).replace('ytm-', '') : null);
 
-      if (window.PulsePlaybar) {
+      if (window.PulsePlaybar && isStillCurrent()) {
         if (ytId && typeof window.PulsePlaybar.playOnYouTubeIframe === 'function') {
           logJournal('AUDIO_FAILOVER', ytId, 'Switching engine to YouTube iframe');
-          window.PulsePlaybar.playOnYouTubeIframe(ytId, currentTrack);
+          window.PulsePlaybar.playOnYouTubeIframe(ytId, currentTrack, activeSession);
           return;
         }
 
@@ -450,12 +472,12 @@
         if (typeof window.PulsePlaybar.playOnYouTubeSearch === 'function') {
           const query = `${currentTrack.title} ${currentTrack.artist} audio`.trim();
           logJournal('AUDIO_SEARCH_FAILOVER', query, 'Searching YouTube alternative audio');
-          const ok = await window.PulsePlaybar.playOnYouTubeSearch(query, currentTrack);
-          if (ok) return;
+          const ok = await window.PulsePlaybar.playOnYouTubeSearch(query, currentTrack, activeSession);
+          if (ok || !isStillCurrent()) return;
         }
 
         // Recovery Attempt 3: Advance to next track safely without crash
-        if (typeof window.PulsePlaybar.playNext === 'function') {
+        if (isStillCurrent() && typeof window.PulsePlaybar.playNext === 'function') {
           window.PulsePlaybar.playNext();
         }
       }
@@ -468,6 +490,10 @@
 
     activeAudioWatchdog = setInterval(() => {
       if (!audioElement || audioElement.paused) {
+        stallCount = 0;
+        return;
+      }
+      if (window.PulsePlaybar && typeof window.PulsePlaybar.getActiveEngine === 'function' && window.PulsePlaybar.getActiveEngine() !== 'native') {
         stallCount = 0;
         return;
       }
@@ -490,17 +516,28 @@
 
   // Autonomous YouTube Iframe Error Handler
   // Intercepts codes 101/150 (label embed restrictions), 100 (removed video), 2, 5
-  async function handleYouTubeEmbedError(errorCode, ytPlayerInstance, currentTrack) {
+  async function handleYouTubeEmbedError(errorCode, ytPlayerInstance, currentTrack, sessionId = null) {
     metrics.errorsIntercepted++;
     metrics.ytRestrictionsHealed++;
 
     logJournal('YT_EMBED_RESTRICTION', `Code ${errorCode}`, currentTrack ? currentTrack.title : 'No Track');
 
     if (!currentTrack) return;
+
+    const isStillCurrent = () => {
+      if (window.PulsePlaybar?.getActiveEngine?.() !== 'youtube') return false;
+      if (sessionId != null && window.PulsePlaybar?.getActiveSessionId?.() !== sessionId) return false;
+      const liveTrack = window.PulsePlaybar?.getCurrentTrack?.();
+      if (liveTrack && liveTrack.id && currentTrack.id && liveTrack.id !== currentTrack.id) return false;
+      return true;
+    };
+
+    if (!isStillCurrent()) return;
+
     const trackKey = `yt_${currentTrack.id || currentTrack.title}`;
     if (isCircuitTripped(trackKey, 3, 8000)) {
       logJournal('YT_CIRCUIT_TRIPPED', trackKey, 'Advancing to next track in queue');
-      if (window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
+      if (isStillCurrent() && window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
         window.PulsePlaybar.playNext();
       }
       return;
@@ -512,7 +549,7 @@
     if (cachedAltYtId && cachedAltYtId !== currentTrack.ytId) {
       logJournal('YT_CACHE_RECOVERY', cachedAltYtId, 'Using previously healed YouTube ID');
       currentTrack.ytId = cachedAltYtId;
-      if (ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
+      if (isStillCurrent() && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
         ytPlayerInstance.loadVideoById(cachedAltYtId);
         return;
       }
@@ -523,7 +560,8 @@
       if (window.PulsePlaybar && typeof window.PulsePlaybar.playOnYouTubeSearch === 'function') {
         const altQuery = `${currentTrack.title} ${currentTrack.artist} official audio lyrics`.trim();
         logJournal('YT_DISAMBIGUATION', altQuery, 'Searching alternative audio embed');
-        const success = await window.PulsePlaybar.playOnYouTubeSearch(altQuery, currentTrack);
+        const success = await window.PulsePlaybar.playOnYouTubeSearch(altQuery, currentTrack, sessionId);
+        if (!isStillCurrent()) return;
         if (success) {
           if (currentTrack.ytId) {
             healedYtIdsCache[searchKey] = currentTrack.ytId;
@@ -536,7 +574,7 @@
 
     // Gracefully skip to next track with 350ms pause instead of hanging
     setTimeout(() => {
-      if (window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
+      if (isStillCurrent() && window.PulsePlaybar && typeof window.PulsePlaybar.playNext === 'function') {
         window.PulsePlaybar.playNext();
       }
     }, 350);

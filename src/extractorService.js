@@ -27,29 +27,43 @@ let dynamicInstancesCache = null;
 let dynamicInstancesTime = 0;
 
 export async function getHealthyInvidiousInstances() {
-  if (dynamicInstancesCache && (Date.now() - dynamicInstancesTime < 15 * 60 * 1000)) {
+  if (dynamicInstancesCache !== null && (Date.now() - dynamicInstancesTime < 15 * 60 * 1000)) {
     return dynamicInstancesCache;
   }
   try {
-    const res = await fetch('https://api.invidious.io/instances.json?sort_by=health', { signal: AbortSignal.timeout(3000) });
+    const res = await fetch('https://api.invidious.io/instances.json?sort_by=health', { signal: AbortSignal.timeout(2500) });
     if (res.ok) {
       const list = await res.json();
       const corsHealthy = list
         .filter(i => i[1]?.type === 'https' && i[1]?.cors === true && i[1]?.api === true)
         .map(i => i[1]?.uri)
         .filter(Boolean);
-      if (corsHealthy.length > 0) {
-        dynamicInstancesCache = corsHealthy;
-        dynamicInstancesTime = Date.now();
-        return corsHealthy;
-      }
+      dynamicInstancesCache = corsHealthy;
+      dynamicInstancesTime = Date.now();
+      return corsHealthy;
     }
   } catch (e) {}
+  // Negative-cache for 5 minutes so dead/unreachable discovery doesn't stall every track click
+  dynamicInstancesCache = [];
+  dynamicInstancesTime = Date.now() - (10 * 60 * 1000);
   return [];
 }
 
-// YouTube Video ID Resolution Cache
+// YouTube Video ID Resolution Cache & In-Flight Deduplication
 const YT_ID_CACHE = new Map();
+const YT_ID_NEG_CACHE = new Map();
+const YT_ID_NEG_TTL_MS = 60 * 1000;
+const IN_FLIGHT_YT_ID = new Map();
+
+function isLocalBackendEnv() {
+  return typeof window !== 'undefined' && (
+    window.location?.hostname === 'localhost' ||
+    window.location?.hostname === '127.0.0.1' ||
+    window.location?.port === '3000' ||
+    window.location?.port === '5173' ||
+    window.location?.port === '8000'
+  );
+}
 
 let pipedIdx = 0;
 let invidiousIdx = 0;
@@ -60,11 +74,13 @@ const DEAD_INSTANCE_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes before retrying de
 const deadInstanceTimers = new Map();
 
 function markInstanceDead(url) {
-  const origin = new URL(url).origin;
-  deadInstances.add(origin);
-  // Auto-revive after cooldown
-  if (deadInstanceTimers.has(origin)) clearTimeout(deadInstanceTimers.get(origin));
-  deadInstanceTimers.set(origin, setTimeout(() => deadInstances.delete(origin), DEAD_INSTANCE_COOLDOWN_MS));
+  try {
+    const origin = new URL(url).origin;
+    deadInstances.add(origin);
+    // Auto-revive after cooldown
+    if (deadInstanceTimers.has(origin)) clearTimeout(deadInstanceTimers.get(origin));
+    deadInstanceTimers.set(origin, setTimeout(() => deadInstances.delete(origin), DEAD_INSTANCE_COOLDOWN_MS));
+  } catch (e) {}
 }
 
 function isInstanceAlive(baseUrl) {
@@ -112,31 +128,33 @@ export async function resolvePipedAudioStream(videoId) {
     }
   }
 
-  // 1. Primary: Local / Vite / Python backend stream resolver (fast resolution)
-  try {
-    const localUrl = `/api/ytm/stream?id=${cleanId}`;
-    const res = await fetch(localUrl, { signal: AbortSignal.timeout(2000) });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.streamUrl) {
-        const resolved = {
-          streamUrl: json.streamUrl,
-          codec: json.codec || 'mp4/aac',
-          bitrate: json.bitrate || '320kbps',
-          duration: json.duration || 220,
-          title: json.title || '',
-          artist: json.artist || '',
-          thumbnail: json.thumbnail || `https://i.ytimg.com/vi/${cleanId}/hqdefault.jpg`,
-          source: 'Studio Master Audio (YouTube)'
-        };
-        STREAM_RESOLVER_CACHE.set(cleanId, {
-          data: resolved,
-          expiresAt: Date.now() + 30 * 60 * 1000
-        });
-        return resolved;
+  // 1. Primary: Local / Vite / Python backend stream resolver (only when local backend exists)
+  if (isLocalBackendEnv()) {
+    try {
+      const localUrl = `/api/ytm/stream?id=${cleanId}`;
+      const res = await fetch(localUrl, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.streamUrl) {
+          const resolved = {
+            streamUrl: json.streamUrl,
+            codec: json.codec || 'mp4/aac',
+            bitrate: json.bitrate || '320kbps',
+            duration: json.duration || 220,
+            title: json.title || '',
+            artist: json.artist || '',
+            thumbnail: json.thumbnail || `https://i.ytimg.com/vi/${cleanId}/hqdefault.jpg`,
+            source: 'Studio Master Audio (YouTube)'
+          };
+          STREAM_RESOLVER_CACHE.set(cleanId, {
+            data: resolved,
+            expiresAt: Date.now() + 30 * 60 * 1000
+          });
+          return resolved;
+        }
       }
-    }
-  } catch (e) {}
+    } catch (e) {}
+  }
 
   // 2. FAST CONCURRENT RACING across alive nodes (short timeout — YouTube IFrame is primary fallback)
   const alivePiped = PIPED_INSTANCES.filter(isInstanceAlive).slice(0, 3);
@@ -235,10 +253,9 @@ export async function searchYouTubeMusic(query, limit = 30) {
   const results = [];
   const seenIds = new Set();
 
-    // 1. Primary: Local / Vite backend direct YouTube search endpoint (only on localhost)
+  // 1. Primary: Local / Vite backend direct YouTube search endpoint (only on localhost)
   try {
-    const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    if (isLocal) {
+    if (isLocalBackendEnv()) {
       const localBase = window.location.origin || 'http://localhost:5173';
       const res = await fetch(`${localBase}/api/yt/search?q=${encodeURIComponent(cleanQ)}`, { signal: AbortSignal.timeout(1500) });
       if (res.ok) {
@@ -251,91 +268,107 @@ export async function searchYouTubeMusic(query, limit = 30) {
     }
   } catch (e) {}
 
-  // 2. Secondary: Fallback to active Invidious & Piped nodes
+  // 2. Secondary: Fallback to active (alive) Invidious & Piped nodes
   const nodesToRace = [
-    { type: 'invidious', url: `${INVIDIOUS_INSTANCES[0]}/api/v1/search?q=${encodeURIComponent(cleanQ)}&type=video` },
-    { type: 'piped', url: `${PIPED_INSTANCES[0]}/search?q=${encodeURIComponent(cleanQ)}&filter=music_songs` },
-    { type: 'piped', url: `${PIPED_INSTANCES[1]}/search?q=${encodeURIComponent(cleanQ)}&filter=music_songs` },
-    { type: 'invidious', url: `${INVIDIOUS_INSTANCES[1]}/api/v1/search?q=${encodeURIComponent(cleanQ)}&type=video` }
+    ...INVIDIOUS_INSTANCES.slice(0, 2).filter(isInstanceAlive).map(n => ({ type: 'invidious', url: `${n}/api/v1/search?q=${encodeURIComponent(cleanQ)}&type=video` })),
+    ...PIPED_INSTANCES.slice(0, 2).filter(isInstanceAlive).map(n => ({ type: 'piped', url: `${n}/search?q=${encodeURIComponent(cleanQ)}&filter=music_songs` }))
   ];
 
-  try {
-    const responses = await Promise.allSettled(
-      nodesToRace.map(async (node) => {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
-        try {
-          const res = await fetch(node.url, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          if (!res.ok) throw new Error('Not ok');
-          const json = await res.json();
-          const items = Array.isArray(json) ? json : (json.items || []);
-          if (items.length === 0) throw new Error('Empty');
-          return items;
-        } catch (e) {
-          clearTimeout(timeoutId);
-          throw e;
-        }
-      })
-    );
-
-    for (const r of responses) {
-      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-        for (const item of r.value) {
-          let videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
-
-          if (videoId && !seenIds.has(videoId) && videoId.length >= 8 && videoId.length <= 15) {
-            seenIds.add(videoId);
-            results.push({
-              id: `ytm-${videoId}`,
-              ytId: videoId,
-              title: item.title || 'Untitled Track',
-              artist: item.uploaderName || item.author || item.artist || 'YouTube Artist',
-              album: item.album || 'YouTube Release',
-              coverUrl: item.thumbnail || (item.thumbnails && item.thumbnails[0]?.url) || (item.videoThumbnails && item.videoThumbnails[0]?.url) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-              duration: typeof item.duration === 'number' ? item.duration : (parseInt(item.lengthSeconds, 10) || 220),
-              streamUrl: '',
-              source: 'Studio Master Audio (YouTube)'
-            });
+  if (nodesToRace.length > 0) {
+    try {
+      const responses = await Promise.allSettled(
+        nodesToRace.map(async (node) => {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 2000);
+          try {
+            const res = await fetch(node.url, { signal: controller.signal });
+            clearTimeout(timeoutId);
+            if (!res.ok) {
+              markInstanceDead(node.url);
+              throw new Error('Not ok');
+            }
+            const json = await res.json();
+            const items = Array.isArray(json) ? json : (json.items || []);
+            if (items.length === 0) throw new Error('Empty');
+            return items;
+          } catch (e) {
+            clearTimeout(timeoutId);
+            if (e && e.message !== 'Empty') markInstanceDead(node.url);
+            throw e;
           }
-          if (results.length >= limit) break;
+        })
+      );
+
+      for (const r of responses) {
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          for (const item of r.value) {
+            let videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
+
+            if (videoId && !seenIds.has(videoId) && videoId.length >= 8 && videoId.length <= 15) {
+              seenIds.add(videoId);
+              results.push({
+                id: `ytm-${videoId}`,
+                ytId: videoId,
+                title: item.title || 'Untitled Track',
+                artist: item.uploaderName || item.author || item.artist || 'YouTube Artist',
+                album: item.album || 'YouTube Release',
+                coverUrl: item.thumbnail || (item.thumbnails && item.thumbnails[0]?.url) || (item.videoThumbnails && item.videoThumbnails[0]?.url) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+                duration: typeof item.duration === 'number' ? item.duration : (parseInt(item.lengthSeconds, 10) || 220),
+                streamUrl: '',
+                source: 'Studio Master Audio (YouTube)'
+              });
+            }
+            if (results.length >= limit) break;
+          }
         }
       }
-    }
-  } catch (e) {}
+    } catch (e) {}
+  }
 
   // 3. Tertiary: If static nodes returned 0 results, discover healthy Invidious instance dynamically
   if (results.length === 0) {
     try {
-      const dynamicInstances = await getHealthyInvidiousInstances();
-      for (const instance of dynamicInstances.slice(0, 2)) {
-        try {
-          const dRes = await fetch(`${instance}/api/v1/search?q=${encodeURIComponent(cleanQ)}&type=video`, { signal: AbortSignal.timeout(3000) });
-          if (dRes.ok) {
-            const items = await dRes.json();
-            if (Array.isArray(items)) {
-              for (const item of items) {
-                const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
-                if (videoId && !seenIds.has(videoId) && videoId.length >= 8 && videoId.length <= 15) {
-                  seenIds.add(videoId);
-                  results.push({
-                    id: `ytm-${videoId}`,
-                    ytId: videoId,
-                    title: item.title || 'Untitled Track',
-                    artist: item.author || item.artist || 'YouTube Artist',
-                    album: 'YouTube Release',
-                    coverUrl: item.thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-                    duration: parseInt(item.lengthSeconds, 10) || 220,
-                    streamUrl: '',
-                    source: 'Studio Master Audio (YouTube)'
-                  });
-                }
-                if (results.length >= limit) break;
+      const dynamicInstances = (await getHealthyInvidiousInstances()).filter(isInstanceAlive).slice(0, 2);
+      if (dynamicInstances.length > 0) {
+        const dynRes = await Promise.allSettled(
+          dynamicInstances.map(async (instance) => {
+            const url = `${instance}/api/v1/search?q=${encodeURIComponent(cleanQ)}&type=video`;
+            try {
+              const dRes = await fetch(url, { signal: AbortSignal.timeout(2000) });
+              if (!dRes.ok) {
+                markInstanceDead(url);
+                throw new Error('Not ok');
               }
+              return await dRes.json();
+            } catch (e) {
+              markInstanceDead(url);
+              throw e;
+            }
+          })
+        );
+        for (const r of dynRes) {
+          if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+            for (const item of r.value) {
+              const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
+              if (videoId && !seenIds.has(videoId) && videoId.length >= 8 && videoId.length <= 15) {
+                seenIds.add(videoId);
+                results.push({
+                  id: `ytm-${videoId}`,
+                  ytId: videoId,
+                  title: item.title || 'Untitled Track',
+                  artist: item.author || item.artist || 'YouTube Artist',
+                  album: 'YouTube Release',
+                  coverUrl: item.thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+                  duration: parseInt(item.lengthSeconds, 10) || 220,
+                  streamUrl: '',
+                  source: 'Studio Master Audio (YouTube)'
+                });
+              }
+              if (results.length >= limit) break;
             }
           }
-          if (results.length > 0) break;
-        } catch (e) {}
+          if (results.length >= limit) break;
+        }
       }
     } catch (e) {}
   }
@@ -401,9 +434,20 @@ export async function fetchYouTubeMusicCharts(country = 'GLOBAL', limit = 30) {
 
 /**
  * Resolves a YouTube Video ID for ANY track given its title and artist.
- * Uses multiple strategies: Invidious search, Piped search, dynamic discovery, and local backend.
+ * Races alive Invidious/Piped nodes concurrently and checks local backend first on localhost.
  * Returns a YouTube Video ID string or null.
  */
+function extractFirstVideoId(items) {
+  if (!Array.isArray(items)) return null;
+  for (const item of items) {
+    const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
+    if (videoId && videoId.length >= 8 && videoId.length <= 15) {
+      return videoId;
+    }
+  }
+  return null;
+}
+
 export async function resolveYouTubeVideoId(title, artist) {
   if (!title) return null;
   const cleanTitle = (title || '').replace(/\(.*?\)|\[.*?\]|ft\..*|feat\..*|Official.*|Video.*/gi, '').trim();
@@ -411,91 +455,117 @@ export async function resolveYouTubeVideoId(title, artist) {
   const query = `${cleanTitle} ${cleanArtist}`.trim();
   if (!query || query.length < 2) return null;
 
-  // Check cache first
+  // Check positive cache first
   const cacheKey = query.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (YT_ID_CACHE.has(cacheKey)) {
     return YT_ID_CACHE.get(cacheKey);
   }
 
-  // Strategy 1: Invidious search (fastest, full CORS support)
-  const aliveInv = INVIDIOUS_INSTANCES.filter(isInstanceAlive).slice(0, 3);
-  for (const node of aliveInv) {
-    try {
-      const res = await fetch(`${node}/api/v1/search?q=${encodeURIComponent(query)}&type=video`, { signal: AbortSignal.timeout(2500) });
-      if (res.ok) {
-        const items = await res.json();
-        if (Array.isArray(items)) {
-          for (const item of items) {
-            const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
-            if (videoId && videoId.length >= 8 && videoId.length <= 15) {
-              YT_ID_CACHE.set(cacheKey, videoId);
-              return videoId;
-            }
-          }
-        }
-      }
-    } catch (e) {
-      markInstanceDead(node);
-    }
+  // Check brief negative cache so rapid clicks don't stall on known-unreachable lookups
+  const negExp = YT_ID_NEG_CACHE.get(cacheKey);
+  if (negExp && Date.now() < negExp) {
+    return null;
   }
 
-  // Strategy 2: Piped search (high accuracy)
-  const aliveNodes = PIPED_INSTANCES.filter(isInstanceAlive).slice(0, 2);
-  for (const node of aliveNodes) {
-    try {
-      const res = await fetch(`${node}/search?q=${encodeURIComponent(query)}&filter=music_songs`, { signal: AbortSignal.timeout(2500) });
-      if (res.ok) {
-        const json = await res.json();
-        const items = Array.isArray(json) ? json : (json.items || []);
-        for (const item of items) {
-          const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
-          if (videoId && videoId.length >= 8 && videoId.length <= 15) {
-            YT_ID_CACHE.set(cacheKey, videoId);
-            return videoId;
-          }
-        }
-      }
-    } catch (e) {
-      markInstanceDead(node);
-    }
+  // Deduplicate concurrent lookups for the same song
+  if (IN_FLIGHT_YT_ID.has(cacheKey)) {
+    return IN_FLIGHT_YT_ID.get(cacheKey);
   }
 
-  // Strategy 3: Dynamic Invidious auto-discovery
-  try {
-    const dynamicInstances = await getHealthyInvidiousInstances();
-    for (const node of dynamicInstances.slice(0, 2)) {
+  const lookupPromise = (async () => {
+    // Strategy 1: Local backend search endpoint (ONLY when running against local dev/Python server)
+    if (isLocalBackendEnv()) {
       try {
-        const res = await fetch(`${node}/api/v1/search?q=${encodeURIComponent(query)}&type=video`, { signal: AbortSignal.timeout(2500) });
+        const localBase = window.location.origin || 'http://localhost:5173';
+        const res = await fetch(`${localBase}/api/yt/search?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(2500) });
         if (res.ok) {
-          const items = await res.json();
-          if (Array.isArray(items)) {
-            for (const item of items) {
-              const videoId = (item.videoId || item.url || '').replace('/watch?v=', '').replace('/streams/', '').split('&')[0].split('?')[0].trim();
-              if (videoId && videoId.length >= 8 && videoId.length <= 15) {
-                YT_ID_CACHE.set(cacheKey, videoId);
-                return videoId;
-              }
-            }
+          const data = await res.json();
+          if (Array.isArray(data.results) && data.results.length > 0 && data.results[0].ytId) {
+            YT_ID_CACHE.set(cacheKey, data.results[0].ytId);
+            return data.results[0].ytId;
           }
         }
       } catch (e) {}
     }
-  } catch (e) {}
 
-  // Strategy 4: Backend search endpoint (works in dev via Vite middleware)
-  try {
-    const localBase = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'http://localhost:5173';
-    const res = await fetch(`${localBase}/api/yt/search?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.results) && data.results.length > 0 && data.results[0].ytId) {
-        YT_ID_CACHE.set(cacheKey, data.results[0].ytId);
-        return data.results[0].ytId;
-      }
+    // Strategy 2: Race ALL alive Invidious & Piped nodes concurrently (short 2s timeout)
+    const raceNodes = [
+      ...INVIDIOUS_INSTANCES.filter(isInstanceAlive).map(n => ({ type: 'invidious', url: `${n}/api/v1/search?q=${encodeURIComponent(query)}&type=video` })),
+      ...PIPED_INSTANCES.filter(isInstanceAlive).map(n => ({ type: 'piped', url: `${n}/search?q=${encodeURIComponent(query)}&filter=music_songs` }))
+    ];
+
+    if (raceNodes.length > 0) {
+      try {
+        const winner = await Promise.any(
+          raceNodes.map(async (node) => {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 2000);
+            try {
+              const res = await fetch(node.url, { signal: controller.signal });
+              clearTimeout(timeoutId);
+              if (!res.ok) {
+                markInstanceDead(node.url);
+                throw new Error('Not ok');
+              }
+              const json = await res.json();
+              const items = node.type === 'invidious' ? json : (Array.isArray(json) ? json : (json.items || []));
+              const vid = extractFirstVideoId(items);
+              if (vid) return vid;
+              throw new Error('No match');
+            } catch (e) {
+              clearTimeout(timeoutId);
+              if (e && e.message !== 'No match') markInstanceDead(node.url);
+              throw e;
+            }
+          })
+        );
+        if (winner) {
+          YT_ID_CACHE.set(cacheKey, winner);
+          return winner;
+        }
+      } catch (e) {}
     }
-  } catch (e) {}
 
-  return null;
+    // Strategy 3: Dynamic Invidious auto-discovery (raced concurrently, negative-cached)
+    try {
+      const dynamicInstances = (await getHealthyInvidiousInstances()).filter(isInstanceAlive).slice(0, 2);
+      if (dynamicInstances.length > 0) {
+        const dynWinner = await Promise.any(
+          dynamicInstances.map(async (node) => {
+            const url = `${node}/api/v1/search?q=${encodeURIComponent(query)}&type=video`;
+            try {
+              const res = await fetch(url, { signal: AbortSignal.timeout(1800) });
+              if (!res.ok) {
+                markInstanceDead(url);
+                throw new Error('Not ok');
+              }
+              const items = await res.json();
+              const vid = extractFirstVideoId(items);
+              if (vid) return vid;
+              throw new Error('No match');
+            } catch (e) {
+              if (e && e.message !== 'No match') markInstanceDead(url);
+              throw e;
+            }
+          })
+        );
+        if (dynWinner) {
+          YT_ID_CACHE.set(cacheKey, dynWinner);
+          return dynWinner;
+        }
+      }
+    } catch (e) {}
+
+    YT_ID_NEG_CACHE.set(cacheKey, Date.now() + YT_ID_NEG_TTL_MS);
+    return null;
+  })();
+
+  IN_FLIGHT_YT_ID.set(cacheKey, lookupPromise);
+  try {
+    return await lookupPromise;
+  } finally {
+    IN_FLIGHT_YT_ID.delete(cacheKey);
+  }
 }
 
 /**
