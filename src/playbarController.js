@@ -7,7 +7,7 @@
 
 import { addToHistory, isFavorite, addFavorite, removeFavorite, onFavoritesChanged } from './firestoreService.js';
 import { resolvePipedAudioStream, searchYouTubeMusic, resolveYouTubeVideoId } from './extractorService.js';
-import { resolveFullAudioStream } from './musicService.js';
+import { resolveFullAudioStream, getInstantStreamSync, invalidateCachedStream } from './musicService.js';
 import { downloadCurrentTrack } from './downloadService.js';
 import { getSimilarTracks, getNextSuggestedTrack, generateSimilarRadioQueue } from './recommendationService.js';
 import { escapeHtml } from './security.js';
@@ -43,8 +43,48 @@ let activeEngine = 'native'; // 'native' | 'youtube'
 let ytPlayer = null;
 let ytPlayerReady = false;
 let ytInitializing = false;
-let pendingYtQueue = [];
+let ytPollInterval = null;
+let pendingYtRequest = null; // { sessionId, videoId, track, resolve }
 let ytTimeInterval = null;
+let lastYtLoadTime = 0;
+
+function cancelPendingYtRequest() {
+  if (pendingYtRequest) {
+    const prev = pendingYtRequest;
+    pendingYtRequest = null;
+    if (typeof prev.resolve === 'function') prev.resolve(false);
+  }
+}
+
+function stopNativeAudioNow(a, clearSource = false) {
+  if (!a) return;
+  try {
+    a._pulseManagedLoadSessionId = null;
+    a.pause();
+    if (clearSource && a.getAttribute('src')) {
+      a.removeAttribute('src');
+      a.load(); // Immediately aborts in-flight HTTP stream fetch to free bandwidth
+    }
+  } catch (e) {}
+}
+
+function stopYouTubeNow() {
+  if (ytTimeInterval) {
+    clearInterval(ytTimeInterval);
+    ytTimeInterval = null;
+  }
+  if (ytPlayer) {
+    try {
+      if (typeof ytPlayer.stopVideo === 'function') {
+        ytPlayer.stopVideo();
+      } else if (typeof ytPlayer.pauseVideo === 'function') {
+        ytPlayer.pauseVideo();
+      }
+    } catch (e) {
+      try { if (typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo(); } catch (e2) {}
+    }
+  }
+}
 
 // Initialize Native HTML5 Pure Audio Element
 function getAudio() {
@@ -56,6 +96,7 @@ function getAudio() {
     audio.preload = 'auto';
 
     audio.addEventListener('play', () => {
+      if (activeEngine !== 'native') return;
       isPlaying = true;
       if (window.pulseState) window.pulseState.isPlaying = true;
       updatePlayPauseUI();
@@ -63,6 +104,8 @@ function getAudio() {
     });
 
     audio.addEventListener('pause', () => {
+      if (activeEngine !== 'native') return;
+      if (audio._pulseSwitching) return;
       isPlaying = false;
       if (window.pulseState) window.pulseState.isPlaying = false;
       updatePlayPauseUI();
@@ -70,6 +113,7 @@ function getAudio() {
     });
 
     audio.addEventListener('loadedmetadata', () => {
+      if (activeEngine !== 'native') return;
       if (audio.duration && !isNaN(audio.duration) && audio.duration > 10) {
         duration = audio.duration;
         if (currentTrack) currentTrack.duration = duration;
@@ -79,6 +123,7 @@ function getAudio() {
     });
 
     audio.addEventListener('timeupdate', () => {
+      if (activeEngine !== 'native') return;
       if (!isSeeking) {
         currentTime = audio.currentTime;
         if (audio.duration && !isNaN(audio.duration) && audio.duration > 10) {
@@ -93,6 +138,7 @@ function getAudio() {
     });
 
     audio.addEventListener('ended', () => {
+      if (activeEngine !== 'native') return;
       if (isRepeat) {
         audio.currentTime = 0;
         audio.play().catch(() => { });
@@ -102,15 +148,28 @@ function getAudio() {
     });
 
     audio.addEventListener('error', (e) => {
+      // Ignore aborts (code 1), empty-src resets, and inactive-engine errors during fast track switches
+      const errCode = audio.error ? audio.error.code : 0;
+      if (errCode === 1 || !audio.getAttribute('src') || activeEngine !== 'native') {
+        return;
+      }
+      // If playOnNativeAudio is actively managing this load, let playTrack run the single coordinated failover
+      if (audio._pulseManagedLoadSessionId === activePlaySessionId) {
+        return;
+      }
+      if (e) e._pulseHandledByPlaybar = true;
+
       console.warn('[Pulse Audio Player] Native Audio stream error event:', e);
-      if (activeEngine === 'native' && currentTrack) {
-        const ytId = currentTrack.ytId || (currentTrack.id && currentTrack.id.startsWith('ytm-') ? currentTrack.id.replace('ytm-', '') : null);
+      if (currentTrack) {
+        const errSessionId = activePlaySessionId;
+        const errTrack = currentTrack;
+        const ytId = errTrack.ytId || (errTrack.id && errTrack.id.startsWith('ytm-') ? errTrack.id.replace('ytm-', '') : null);
         if (ytId) {
           console.log('[Pulse Audio Player] Auto-recovering via YouTube stream fallback for:', ytId);
-          playOnYouTubeIframe(ytId, currentTrack);
+          playOnYouTubeIframe(ytId, errTrack, errSessionId);
         } else {
-          const searchQuery = `${currentTrack.title} ${currentTrack.artist}`.trim();
-          playOnYouTubeSearch(searchQuery, currentTrack);
+          const searchQuery = `${errTrack.title} ${errTrack.artist}`.trim();
+          playOnYouTubeSearch(searchQuery, errTrack, errSessionId);
         }
       }
     });
@@ -239,12 +298,50 @@ export async function ensureOriginalAlbumCover(track) {
   } catch (e) { }
 }
 
+function scheduleTrackSideEffects(track, sessionId) {
+  setTimeout(() => {
+    if (sessionId !== activePlaySessionId) return;
+    // Smart Similar Songs Computation & Auto-Queue
+    fetchAndRenderSimilarTracks(track);
+    // Firestore: Record to Listening History
+    addToHistory(track);
+    // Fetch LRCLIB Synchronized Lyrics
+    if (typeof window.loadTrackLyrics === 'function') {
+      window.loadTrackLyrics(track);
+    }
+    // Dynamic High-Resolution Official Album Cover Enhancer
+    ensureOriginalAlbumCover(track);
+  }, 0);
+}
+
 export async function playTrack(track, queue = null) {
   if (!track) return;
   const sessionId = ++activePlaySessionId;
   const a = getAudio();
 
+  // Immediately cancel any stale queued YouTube load from an earlier click
+  cancelPendingYtRequest();
+
+  const failedStreamUrls = new Set();
+  const prevTrack = currentTrack;
+  const isSameTrack = prevTrack && ((prevTrack.id && track.id && prevTrack.id === track.id) || (prevTrack.title === track.title && prevTrack.artist === track.artist));
+
+  // Check instant 0ms direct native stream (memory cache, track.streamUrl, PERMANENT_STREAM_MAP, localStorage)
+  const fastDirect = getInstantStreamSync(track, failedStreamUrls);
+  const willKeepSameAudioUrl = Boolean(fastDirect && a.getAttribute('src') && a.src === fastDirect.streamUrl);
+
+  // Immediately silence previous playback so switching feels instant (0ms)
+  stopYouTubeNow();
+  if (!willKeepSameAudioUrl) {
+    a._pulseSwitching = true;
+    stopNativeAudioNow(a, !fastDirect);
+    a._pulseSwitching = false;
+  }
+
   currentTrack = track;
+  currentTime = 0;
+  duration = track.duration || (fastDirect && fastDirect.duration) || 220;
+  isPlaying = true;
   if (window.pulseState) {
     window.pulseState.currentTrack = track;
     window.pulseState.isPlaying = true;
@@ -266,102 +363,128 @@ export async function playTrack(track, queue = null) {
     if (playedHistory.length > 50) playedHistory.shift();
   }
 
-  updateTrackInfoUI(track);
-  updatePlayPauseUI();
-  updateMediaSession(track);
-  renderQueueAndSuggestionsUI();
-
-  // Smart Similar Songs Computation & Auto-Queue
-  fetchAndRenderSimilarTracks(track);
-
-  // Firestore: Record to Listening History
-  addToHistory(track);
-
-  // Fetch LRCLIB Synchronized Lyrics
-  if (typeof window.loadTrackLyrics === 'function') {
-    window.loadTrackLyrics(track);
-  }
-
-  // Dynamic High-Resolution Official Album Cover Enhancer
-  ensureOriginalAlbumCover(track);
-
-  // Ensure YouTube IFrame is ready as fallback
-  ensureYouTubeReady();
-
   // =========================================================================
-  // BULLETPROOF STUDIO MASTER PLAYBACK ENGINE
+  // BULLETPROOF STUDIO MASTER PLAYBACK ENGINE (AUDIO STARTS FIRST!)
   // =========================================================================
 
-  // 0. OFFLINE INDEXEDDB FAST PATH: Instant 0ms playback with 100% offline access
-  if (typeof window !== 'undefined' && window.PulseOffline && typeof window.PulseOffline.isTrackOffline === 'function') {
-    if (window.PulseOffline.isTrackOffline(track.id)) {
-      try {
-        const offlineBlobUrl = await window.PulseOffline.getOfflineAudioUrl(track.id);
-        if (offlineBlobUrl) {
-          console.log('[Pulse Studio Master] Playing 100% offline downloaded audio:', track.title);
-          activeEngine = 'native';
-          track.source = 'Offline Lossless Master (0 Internet)';
-          const a = getAudio();
+  // 0. OFFLINE INDEXEDDB FAST PATH: Instant playback with 100% offline access
+  const isOffline = typeof window !== 'undefined' &&
+    window.PulseOffline &&
+    typeof window.PulseOffline.isTrackOffline === 'function' &&
+    window.PulseOffline.isTrackOffline(track.id);
+
+  let uiStarted = false;
+  const finishUIAndSideEffects = () => {
+    if (uiStarted || sessionId !== activePlaySessionId) return;
+    uiStarted = true;
+    updateTrackInfoUI(track);
+    updatePlayPauseUI();
+    updateTimeUI();
+    updateMediaSession(track);
+    renderQueueAndSuggestionsUI();
+    scheduleTrackSideEffects(track, sessionId);
+  };
+
+  if (isOffline) {
+    finishUIAndSideEffects();
+    try {
+      const offlineBlobUrl = await window.PulseOffline.getOfflineAudioUrl(track.id);
+      if (sessionId !== activePlaySessionId) return;
+      if (offlineBlobUrl) {
+        console.log('[Pulse Studio Master] Playing 100% offline downloaded audio:', track.title);
+        activeEngine = 'native';
+        track.source = 'Offline Lossless Master (0 Internet)';
+        a._pulseManagedLoadSessionId = sessionId;
+        if (a.src !== offlineBlobUrl) {
           a.src = offlineBlobUrl;
-          a.currentTime = 0;
-          await a.play();
-          isPlaying = true;
-          updatePlayPauseUI();
-          updateTrackInfoUI(track);
-          updateMediaSession(track);
-          return;
         }
-      } catch (e) {
-        console.warn('[Pulse Studio Master] Offline playback notice:', e);
+        a.currentTime = 0;
+        await a.play();
+        if (sessionId !== activePlaySessionId) return;
+        a._pulseManagedLoadSessionId = null;
+        isPlaying = true;
+        updatePlayPauseUI();
+        updateTrackInfoUI(track);
+        updateMediaSession(track);
+        return;
       }
+    } catch (e) {
+      if (a._pulseManagedLoadSessionId === sessionId) a._pulseManagedLoadSessionId = null;
+      if (sessionId !== activePlaySessionId) return;
+      console.warn('[Pulse Studio Master] Offline playback notice:', e);
     }
   }
 
-  const isMobileDevice = typeof navigator !== 'undefined' &&
-    /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '');
+  // 1. INSTANT SYNC FAST PATH: Start native MP4 immediately inside the click gesture (0ms wait!)
+  if (fastDirect && fastDirect.streamUrl) {
+    const fastUrl = fastDirect.streamUrl;
+    track.streamUrl = fastUrl;
+    track.source = fastDirect.source || track.source || 'Studio Master Audio (320kbps Lossless)';
+    if (fastDirect.duration) track.duration = fastDirect.duration;
 
-  // 1. FAST PATH: If track already has verified full-length native streamUrl, play immediately
-  if (track.streamUrl &&
-    track.streamUrl.startsWith('http') &&
-    !track.streamUrl.includes('preview') &&
-    !track.streamUrl.includes('audio-ssl.itunes.apple.com') &&
-    !track.streamUrl.includes('mzstatic') &&
-    track.streamUrl !== 'yt-iframe' &&
-    (track.duration || 0) > 40) {
-    if (track.streamUrl.includes('saavncdn.com')) {
-      track.streamUrl = track.streamUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
-    }
-    const nativeSuccess = await playOnNativeAudio(track);
+    // Start audio fetch & play BEFORE non-essential DOM work / side effects
+    const nativePromise = playOnNativeAudio(track, sessionId);
+    finishUIAndSideEffects();
+    ensureYouTubeReady();
+
+    const nativeSuccess = await nativePromise;
+    if (sessionId !== activePlaySessionId) return;
     if (nativeSuccess) {
       console.log('[Pulse Studio Master] Playing via pre-verified native stream:', track.source || 'Direct');
       return;
     }
+    // Evict broken/404 URL so it is never retried or stuck in localStorage
+    failedStreamUrls.add(fastUrl);
+    invalidateCachedStream(track, fastUrl);
+    if (isSameTrack) {
+      stopNativeAudioNow(a, true);
+    }
+  } else {
+    // 2. FAST KNOWN YOUTUBE ID PATH: Kick off YouTube load immediately (0ms wait!)
+    const knownYtIdImmediate = track.ytId || (track.id && String(track.id).startsWith('ytm-') ? String(track.id).replace('ytm-', '') : null);
+    if (knownYtIdImmediate && knownYtIdImmediate.length >= 8) {
+      ensureYouTubeReady();
+      const ytPromise = playOnYouTubeIframe(knownYtIdImmediate, track, sessionId);
+      finishUIAndSideEffects();
+      const ytOk = await ytPromise;
+      if (sessionId !== activePlaySessionId) return;
+      if (ytOk) return;
+    } else {
+      ensureYouTubeReady();
+      finishUIAndSideEffects();
+    }
   }
 
-  // 2. PRIMARY TIER: Resolve High-Bitrate Studio Master Stream (320kbps Lossless AAC / Hi-Res YouTube)
+  if (sessionId !== activePlaySessionId) return;
+
+  // 3. ASYNC RESOLUTION TIER (only runs when no instant native URL or known ytId worked)
   try {
-    const resolved = await resolveFullAudioStream(track);
+    const resolved = await resolveFullAudioStream(track, failedStreamUrls);
     if (sessionId !== activePlaySessionId) return;
 
     if (resolved && resolved.streamUrl) {
-      // 2A. Direct native audio stream (JioSaavn CDN 320k / Piped Opus)
-      if (resolved.streamUrl.startsWith('http') && !resolved.streamUrl.includes('preview') && resolved.streamUrl !== 'yt-iframe') {
+      // 3A. Direct native audio stream
+      if (resolved.streamUrl.startsWith('http') && !resolved.streamUrl.includes('preview') && resolved.streamUrl !== 'yt-iframe' && !failedStreamUrls.has(resolved.streamUrl)) {
         track.streamUrl = resolved.streamUrl;
         track.source = resolved.source || 'Studio Master Audio (320kbps Lossless)';
         if (resolved.duration) track.duration = resolved.duration;
-        const played = await playOnNativeAudio(track);
+        const played = await playOnNativeAudio(track, sessionId);
+        if (sessionId !== activePlaySessionId) return;
         if (played) {
           console.log('[Pulse Studio Master] Successfully playing native master stream:', resolved.source);
           return;
         }
+        failedStreamUrls.add(resolved.streamUrl);
+        invalidateCachedStream(track, resolved.streamUrl);
       }
 
-      // 2B. resolveFullAudioStream resolved to yt-iframe — play via YouTube IFrame directly
+      // 3B. resolveFullAudioStream resolved to yt-iframe
       if (resolved.streamUrl === 'yt-iframe' && resolved.ytId) {
         track.ytId = resolved.ytId;
         track.source = 'Studio Master Audio (Hi-Res HD)';
         console.log('[Pulse Studio Master] Playing via YouTube IFrame (resolved):', resolved.ytId);
-        const ytSuccess = await playOnYouTubeIframe(resolved.ytId, track);
+        const ytSuccess = await playOnYouTubeIframe(resolved.ytId, track, sessionId);
+        if (sessionId !== activePlaySessionId) return;
         if (ytSuccess) return;
       }
     }
@@ -371,46 +494,19 @@ export async function playTrack(track, queue = null) {
 
   if (sessionId !== activePlaySessionId) return;
 
-  // 3. FALLBACK TIER: Fast known YouTube ID playback if resolution fell through
-  const knownYtId = track.ytId || (track.id && track.id.startsWith('ytm-') ? track.id.replace('ytm-', '') : null);
+  // 4. FALLBACK TIER: If we already have a ytId and haven't given up on it, try YouTube IFrame
+  const knownYtId = track.ytId || (track.id && String(track.id).startsWith('ytm-') ? String(track.id).replace('ytm-', '') : null);
   if (knownYtId && knownYtId.length >= 8) {
     console.log('[Pulse Studio Master] Fallback YouTube IFrame playback for:', knownYtId);
-    const ytSuccess = await playOnYouTubeIframe(knownYtId, track);
+    const ytSuccess = await playOnYouTubeIframe(knownYtId, track, sessionId);
+    if (sessionId !== activePlaySessionId) return;
     if (ytSuccess) return;
   }
 
-  if (sessionId !== activePlaySessionId) return;
-
-  // 3. SECONDARY TIER: YouTube IFrame playback (if track has ytId or resolved ytId)
-  let ytId = track.ytId || (track.id && track.id.startsWith('ytm-') ? track.id.replace('ytm-', '') : null);
-
-  // 3A. If no ytId, resolve one on-demand
-  if (!ytId || ytId.length < 8) {
-    try {
-      const foundId = await resolveYouTubeVideoId(track.title, track.artist);
-      if (foundId) {
-        ytId = foundId;
-        track.ytId = foundId;
-        console.log('[Pulse Studio Master] On-demand YouTube ID resolved:', foundId);
-      }
-    } catch (e) { }
-  }
-
-  if (ytId && ytId.length >= 8) {
-    console.log('[Pulse Studio Master] Attempting YouTube IFrame playback for:', ytId);
-    const ytSuccess = await playOnYouTubeIframe(ytId, track);
-    if (ytSuccess) return;
-  }
-
-  // 4. TERTIARY TIER: Search YouTube for the track and play via IFrame
-  const searchQuery = `${track.title} ${track.artist} audio`.trim();
-  if (sessionId === activePlaySessionId) {
-    const searchSuccess = await playOnYouTubeSearch(searchQuery, track);
-    if (searchSuccess) return;
-  }
-
-  // 5. If absolutely everything failed, notify user and auto-skip to next
+  // 5. If absolutely everything failed, notify user and auto-skip to next (only if still active)
   if (sessionId === activePlaySessionId && typeof window.showToast === 'function') {
+    isPlaying = false;
+    updatePlayPauseUI();
     window.showToast(`Unable to stream "${track.title}" right now. Trying next...`, 'warning', 2500);
     setTimeout(() => {
       if (sessionId === activePlaySessionId && playQueue.length > 1) playNext();
@@ -435,6 +531,9 @@ export function togglePlay() {
 }
 
 export function pause() {
+  // Cancel any pending YouTube load waiting for onReady so it won't auto-play after pause
+  cancelPendingYtRequest();
+
   // 1. Guaranteed pause on Native Audio
   if (audio) {
     try { audio.pause(); } catch (e) { }
@@ -459,11 +558,17 @@ export function resume() {
     return;
   }
 
-  if (activeEngine === 'youtube' && ytPlayer && typeof ytPlayer.playVideo === 'function') {
-    try { ytPlayer.playVideo(); } catch (e) { }
+  if (activeEngine === 'youtube') {
+    if (ytPlayer && ytPlayerReady && typeof ytPlayer.playVideo === 'function') {
+      try { ytPlayer.playVideo(); } catch (e) { }
+    } else {
+      playTrack(currentTrack);
+      return;
+    }
   } else {
     const a = getAudio();
-    if (a && a.src && !a.src.endsWith('/') && !a.src.includes('about:blank')) {
+    const rawSrc = a ? a.getAttribute('src') : '';
+    if (a && rawSrc && !rawSrc.includes('about:blank')) {
       a.play().catch(() => { });
     } else if (currentTrack.ytId || currentTrack.id) {
       playTrack(currentTrack);
@@ -496,8 +601,10 @@ export async function playNext() {
 
   // 3. End of Queue or Single Track: Autoplay Similar Songs
   if (isAutoplaySimilar && currentTrack) {
+    const sessionBefore = activePlaySessionId;
     try {
       const nextSimilar = await getNextSuggestedTrack(currentTrack, playQueue, playedHistory);
+      if (sessionBefore !== activePlaySessionId) return;
       if (nextSimilar) {
         playQueue.push(nextSimilar);
         queueIndex = playQueue.length - 1;
@@ -510,6 +617,7 @@ export async function playNext() {
     } catch (e) {
       console.warn('[Pulse Autoplay] Error fetching similar next track:', e);
     }
+    if (sessionBefore !== activePlaySessionId) return;
   }
 
   // 4. Default Loop Fallback
@@ -1318,26 +1426,36 @@ function initPlaybarController() {
 // -----------------------------------------------------------------------------
 // NATIVE STUDIO AUDIO STREAM PLAYER
 // -----------------------------------------------------------------------------
-export async function playOnNativeAudio(track) {
-  const stream = track.streamUrl || '';
+export async function playOnNativeAudio(track, sessionId = activePlaySessionId) {
+  const stream = track?.streamUrl || '';
   if (!stream || !stream.startsWith('http') || stream.includes('preview') || stream.includes('audio-ssl.itunes.apple.com') || stream.includes('mzstatic')) {
     return false;
   }
+  if (sessionId !== activePlaySessionId) return false;
 
   const a = getAudio();
+  cancelPendingYtRequest();
+  stopYouTubeNow();
+
   try {
     activeEngine = 'native';
-    if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
-      try { ytPlayer.pauseVideo(); } catch (e) { }
+    a._pulseManagedLoadSessionId = sessionId;
+    a._pulseSwitching = true;
+    if (a.src !== stream) {
+      a.pause();
+      a.muted = false;
+      a.volume = currentVolume > 0 ? currentVolume : 0.8;
+      a.src = stream;
+    } else {
+      a.muted = false;
+      a.volume = currentVolume > 0 ? currentVolume : 0.8;
+      a.currentTime = 0;
     }
-    if (ytTimeInterval) clearInterval(ytTimeInterval);
+    a._pulseSwitching = false;
 
-    a.pause();
-    a.muted = false;
-    a.volume = currentVolume > 0 ? currentVolume : 0.8;
-    a.src = stream;
-    a.load();
     await a.play();
+    if (sessionId !== activePlaySessionId) return false;
+
     isPlaying = true;
     if (window.pulseState) window.pulseState.isPlaying = true;
     track.source = track.source || 'Studio Audio Stream';
@@ -1346,17 +1464,30 @@ export async function playOnNativeAudio(track) {
     updateMediaSessionPlaybackState('playing');
     return true;
   } catch (err) {
-    console.warn('[Pulse Engine] Native Audio play notice:', err.message);
-    // If play was rejected due to transient user gesture requirement, try one more time on immediate interaction
-    try {
-      a.muted = false;
-      await a.play();
-      isPlaying = true;
-      if (window.pulseState) window.pulseState.isPlaying = true;
-      updatePlayPauseUI();
-      return true;
-    } catch (retryErr) {
+    a._pulseSwitching = false;
+    // Superseded by a newer track switch or aborted intentionally — do not retry or fall back
+    if (sessionId !== activePlaySessionId || (err && err.name === 'AbortError')) {
       return false;
+    }
+    console.warn('[Pulse Engine] Native Audio play notice:', err.message);
+    // Only retry once on transient autoplay gesture denial (NotAllowedError); fail fast on broken/404 streams
+    if (err && err.name === 'NotAllowedError') {
+      try {
+        a.muted = false;
+        await a.play();
+        if (sessionId !== activePlaySessionId) return false;
+        isPlaying = true;
+        if (window.pulseState) window.pulseState.isPlaying = true;
+        updatePlayPauseUI();
+        return true;
+      } catch (retryErr) {
+        return false;
+      }
+    }
+    return false;
+  } finally {
+    if (a._pulseManagedLoadSessionId === sessionId) {
+      a._pulseManagedLoadSessionId = null;
     }
   }
 }
@@ -1394,8 +1525,7 @@ function initYouTubePlayer(initialVideoId = '', retryCount = 0) {
           'playsinline': 1,
           'enablejsapi': 1,
           'rel': 0,
-          'vq': 'hd1080',
-          'suggestedQuality': 'hd1080'
+          'vq': 'small'
         },
         events: {
           'onReady': (event) => {
@@ -1403,33 +1533,38 @@ function initYouTubePlayer(initialVideoId = '', retryCount = 0) {
             ytInitializing = false;
             try {
               ytPlayer.setVolume(currentVolume * 100);
-              if (typeof ytPlayer.setPlaybackQuality === 'function') {
-                ytPlayer.setPlaybackQuality('hd1080');
-              }
             } catch (e) { }
-            console.log('[Pulse Studio Master] YouTube IFrame API Ready — Primary engine online (Hi-Res HD Audio enabled).');
-            // Instantly execute any queued play requests
-            while (pendingYtQueue.length > 0) {
-              const item = pendingYtQueue.shift();
-              if (item && item.videoId && item.track) {
-                playOnYouTubeIframe(item.videoId, item.track).then(res => {
-                  if (typeof item.resolve === 'function') item.resolve(res);
+            console.log('[Pulse Studio Master] YouTube IFrame API Ready — Primary engine online.');
+            // Execute ONLY the latest pending play request if it matches the active session
+            if (pendingYtRequest) {
+              const req = pendingYtRequest;
+              pendingYtRequest = null;
+              if (req.sessionId === activePlaySessionId && req.videoId && req.track) {
+                playOnYouTubeIframe(req.videoId, req.track, req.sessionId).then(res => {
+                  if (typeof req.resolve === 'function') req.resolve(res);
                 });
+              } else if (typeof req.resolve === 'function') {
+                req.resolve(false);
               }
             }
           },
           'onStateChange': (event) => {
-            if (activeEngine !== 'youtube') return;
+            // Stop ghost YouTube audio immediately if user already switched to a native stream
+            if (activeEngine !== 'youtube') {
+              if (event.data === window.YT.PlayerState.PLAYING || event.data === window.YT.PlayerState.BUFFERING) {
+                try { ytPlayer.stopVideo(); } catch (e) {}
+              }
+              return;
+            }
             if (event.data === window.YT.PlayerState.PLAYING) {
               isPlaying = true;
-              try {
-                if (typeof ytPlayer.setPlaybackQuality === 'function') {
-                  ytPlayer.setPlaybackQuality('hd1080');
-                }
-              } catch (e) {}
               updatePlayPauseUI();
               updateMediaSessionPlaybackState('playing');
             } else if (event.data === window.YT.PlayerState.PAUSED) {
+              // Ignore transient PAUSED event emitted while switching tracks before playback begins
+              let pos = 0;
+              try { pos = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0; } catch (e) {}
+              if (pos < 0.2 && Date.now() - lastYtLoadTime < 700) return;
               isPlaying = false;
               updatePlayPauseUI();
               updateMediaSessionPlaybackState('paused');
@@ -1444,25 +1579,27 @@ function initYouTubePlayer(initialVideoId = '', retryCount = 0) {
           },
           'onError': async (e) => {
             const errorCode = e?.data;
+            const errSessionId = activePlaySessionId;
+            const errTrack = currentTrack;
             console.warn('[Pulse Studio Master] YouTube IFrame error code:', errorCode);
-            if (activeEngine === 'youtube' && isPlaying && currentTrack) {
+            if (activeEngine === 'youtube' && isPlaying && errTrack) {
               // Delegate to Pulse AI Guardian for autonomous disambiguation and stream recovery
               if (typeof window !== 'undefined' && window.PulseAIHealer && typeof window.PulseAIHealer.handleYouTubeEmbedError === 'function') {
-                await window.PulseAIHealer.handleYouTubeEmbedError(errorCode, ytPlayer, currentTrack);
+                await window.PulseAIHealer.handleYouTubeEmbedError(errorCode, ytPlayer, errTrack, errSessionId);
                 return;
               }
 
               // Error 100 = video not found, 101/150 = embedding restricted by label
-              if ((errorCode === 101 || errorCode === 150 || errorCode === 100) && !currentTrack._hasRetriedAlternative) {
-                currentTrack._hasRetriedAlternative = true;
-                console.log('[Pulse Studio Master] Attempting alternative video embed for:', currentTrack.title);
-                const altQuery = `${currentTrack.title} ${currentTrack.artist} audio lyrics`.trim();
-                const altSuccess = await playOnYouTubeSearch(altQuery, currentTrack);
-                if (altSuccess) return;
+              if ((errorCode === 101 || errorCode === 150 || errorCode === 100) && !errTrack._hasRetriedAlternative) {
+                errTrack._hasRetriedAlternative = true;
+                console.log('[Pulse Studio Master] Attempting alternative video embed for:', errTrack.title);
+                const altQuery = `${errTrack.title} ${errTrack.artist} audio lyrics`.trim();
+                const altSuccess = await playOnYouTubeSearch(altQuery, errTrack, errSessionId);
+                if (altSuccess || errSessionId !== activePlaySessionId) return;
               }
               const skipDelay = (errorCode === 100 || errorCode === 101 || errorCode === 150) ? 400 : 1000;
               setTimeout(() => {
-                if (activeEngine === 'youtube') playNext();
+                if (activeEngine === 'youtube' && errSessionId === activePlaySessionId) playNext();
               }, skipDelay);
             }
           }
@@ -1521,41 +1658,41 @@ function ensureYouTubeReady() {
     }
   }
 
-  // Poll for API readiness (handles delayed script loading)
+  // Single deduplicated poller for API readiness
+  if (ytPollInterval) return;
   let ytPollAttempts = 0;
-  const ytPollInterval = setInterval(() => {
+  ytPollInterval = setInterval(() => {
     ytPollAttempts++;
     if (typeof window.YT !== 'undefined' && window.YT.Player) {
       clearInterval(ytPollInterval);
+      ytPollInterval = null;
       initYouTubePlayer();
-    } else if (ytPollAttempts > 50) {
+    } else if (ytPollAttempts > 100) {
       clearInterval(ytPollInterval);
+      ytPollInterval = null;
       console.warn('[Pulse] YouTube IFrame API did not load after 10s');
     }
   }, 100);
 }
 
-export async function playOnYouTubeIframe(videoId, track) {
-  if (!videoId) return false;
+export async function playOnYouTubeIframe(videoId, track, sessionId = activePlaySessionId) {
+  if (!videoId || sessionId !== activePlaySessionId) return false;
   const cleanId = videoId.replace('ytm-', '').replace('yt-', '').trim();
   const a = getAudio();
 
   return new Promise((resolve) => {
     function executePlay() {
+      if (sessionId !== activePlaySessionId) {
+        resolve(false);
+        return;
+      }
       try {
-        a.pause();
+        a._pulseSwitching = true;
+        stopNativeAudioNow(a, true);
+        a._pulseSwitching = false;
         activeEngine = 'youtube';
-        try {
-          ytPlayer.loadVideoById({
-            videoId: cleanId,
-            suggestedQuality: 'hd1080'
-          });
-          if (typeof ytPlayer.setPlaybackQuality === 'function') {
-            ytPlayer.setPlaybackQuality('hd1080');
-          }
-        } catch (e) {
-          ytPlayer.loadVideoById(cleanId);
-        }
+        lastYtLoadTime = Date.now();
+        ytPlayer.loadVideoById({ videoId: cleanId });
         ytPlayer.playVideo();
         isPlaying = true;
         if (window.pulseState) window.pulseState.isPlaying = true;
@@ -1585,6 +1722,7 @@ export async function playOnYouTubeIframe(videoId, track) {
         }, 500);
         resolve(true);
       } catch (err) {
+        a._pulseSwitching = false;
         console.warn('[Pulse Studio Master] YT Play error:', err);
         resolve(false);
       }
@@ -1593,22 +1731,30 @@ export async function playOnYouTubeIframe(videoId, track) {
     if (ytPlayer && (ytPlayerReady || typeof ytPlayer.loadVideoById === 'function')) {
       executePlay();
     } else {
-      pendingYtQueue.push({ videoId: cleanId, track, resolve });
+      cancelPendingYtRequest();
+      pendingYtRequest = { sessionId, videoId: cleanId, track, resolve };
       ensureYouTubeReady();
       let attempts = 0;
       const interval = setInterval(() => {
         attempts++;
+        if (sessionId !== activePlaySessionId || !pendingYtRequest || pendingYtRequest.sessionId !== sessionId) {
+          clearInterval(interval);
+          resolve(false);
+          return;
+        }
         if (ytPlayer && (ytPlayerReady || typeof ytPlayer.loadVideoById === 'function')) {
           clearInterval(interval);
-          const idx = pendingYtQueue.findIndex(p => p.videoId === cleanId);
-          if (idx !== -1) {
-            pendingYtQueue.splice(idx, 1);
+          if (pendingYtRequest && pendingYtRequest.sessionId === sessionId) {
+            pendingYtRequest = null;
             executePlay();
+          } else {
+            resolve(false);
           }
-        } else if (attempts > 50) {
+        } else if (attempts > 100) {
           clearInterval(interval);
-          const idx = pendingYtQueue.findIndex(p => p.videoId === cleanId);
-          if (idx !== -1) pendingYtQueue.splice(idx, 1);
+          if (pendingYtRequest && pendingYtRequest.sessionId === sessionId) {
+            pendingYtRequest = null;
+          }
           console.warn('[Pulse Studio Master] YouTube IFrame failed to become ready after 10s');
           resolve(false);
         }
@@ -1617,13 +1763,14 @@ export async function playOnYouTubeIframe(videoId, track) {
   });
 }
 
-export async function playOnYouTubeSearch(query, track) {
-  if (!query) return false;
+export async function playOnYouTubeSearch(query, track, sessionId = activePlaySessionId) {
+  if (!query || sessionId !== activePlaySessionId) return false;
   try {
     const hits = await searchYouTubeMusic(query, 2);
+    if (sessionId !== activePlaySessionId) return false;
     if (hits && hits.length > 0 && hits[0].ytId) {
       track.ytId = hits[0].ytId;
-      return await playOnYouTubeIframe(hits[0].ytId, track);
+      return await playOnYouTubeIframe(hits[0].ytId, track, sessionId);
     }
   } catch (e) { }
   return false;
@@ -1683,6 +1830,7 @@ const playbarController = {
   getAudio,
   getActiveEngine: () => activeEngine,
   setActiveEngine: (eng) => { activeEngine = eng; },
+  getActiveSessionId: () => activePlaySessionId,
   getYtPlayer: () => ytPlayer,
   playOnYouTubeIframe,
   playOnYouTubeSearch,

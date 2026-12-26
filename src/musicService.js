@@ -14,24 +14,30 @@ const RESOLVED_STREAM_CACHE = new Map();
 
 // LocalStorage Persistent Stream Cache Key
 const PERSISTENT_STREAM_CACHE_KEY = 'pulse_permanent_stream_cache_v2';
+let persistedStreamMapCache = null;
+
+function loadPersistedMap() {
+  if (persistedStreamMapCache) return persistedStreamMapCache;
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(PERSISTENT_STREAM_CACHE_KEY);
+    persistedStreamMapCache = raw ? JSON.parse(raw) : {};
+    return persistedStreamMapCache;
+  } catch (e) {
+    persistedStreamMapCache = {};
+    return persistedStreamMapCache;
+  }
+}
 
 function getPersistedStream(key) {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(PERSISTENT_STREAM_CACHE_KEY);
-    if (!raw) return null;
-    const map = JSON.parse(raw);
-    return map[key] || null;
-  } catch (e) {
-    return null;
-  }
+  const map = loadPersistedMap();
+  return map[key] || null;
 }
 
 function savePersistedStream(key, data) {
   try {
     if (typeof localStorage === 'undefined' || !key || !data) return;
-    const raw = localStorage.getItem(PERSISTENT_STREAM_CACHE_KEY);
-    const map = raw ? JSON.parse(raw) : {};
+    const map = loadPersistedMap();
     map[key] = data;
     // Keep max 500 items in cache
     const keys = Object.keys(map);
@@ -39,6 +45,18 @@ function savePersistedStream(key, data) {
       delete map[keys[0]];
     }
     localStorage.setItem(PERSISTENT_STREAM_CACHE_KEY, JSON.stringify(map));
+  } catch (e) {}
+}
+
+function deletePersistedStream(key) {
+  try {
+    const map = loadPersistedMap();
+    if (key in map) {
+      delete map[key];
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PERSISTENT_STREAM_CACHE_KEY, JSON.stringify(map));
+      }
+    }
   } catch (e) {}
 }
 
@@ -262,18 +280,7 @@ export async function searchJioSaavnDirect(query, limit = 25) {
     }
   };
 
-  // 1. Primary: High-speed live JioSaavn API endpoint
-  try {
-    const liveApiUrl = `https://jiosaavn-api.vercel.app/search?query=${encodeURIComponent(cleanQ)}`;
-    const liveRes = await fetch(liveApiUrl, { signal: AbortSignal.timeout(3000) });
-    if (liveRes.ok) {
-      const data = await liveRes.json();
-      parseResults(data);
-      if (results.length > 0) return results.slice(0, limit);
-    }
-  } catch (e) {}
-
-  // 2. Local / Vite dev server backend proxy
+  // 1. Local / Vite dev server backend proxy (returns real decrypted 320kbps MP4 streams when available)
   try {
     const isLocal = typeof window !== 'undefined' && (
       window.location?.hostname === 'localhost' || 
@@ -292,33 +299,15 @@ export async function searchJioSaavnDirect(query, limit = 25) {
     }
   } catch (e) {}
 
-  // 3. Resilient Public CORS Proxies (Raced concurrently)
-  const encodedSaavn = encodeURIComponent(`https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&n=${limit}&p=1&_marker=0&ctx=android&q=${encodeURIComponent(cleanQ)}`);
-  const proxyEndpoints = [
-    `https://corsproxy.io/?url=${encodedSaavn}`,
-    `https://proxy.cors.sh/https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&n=${limit}&p=1&_marker=0&ctx=android&q=${encodeURIComponent(cleanQ)}`
-  ];
-
+  // 2. High-speed live JioSaavn API endpoint (metadata & covers)
   try {
-    await Promise.any(
-      proxyEndpoints.map(async (proxyUrl) => {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
-        try {
-          const res = await fetch(proxyUrl, { signal: controller.signal });
-          clearTimeout(timeoutId);
-          if (!res.ok) throw new Error('Proxy error');
-          const data = await res.json();
-          parseResults(data);
-          if (results.length > 0) return results;
-          throw new Error('Empty');
-        } catch (e) {
-          clearTimeout(timeoutId);
-          throw e;
-        }
-      })
-    );
-    if (results.length > 0) return results.slice(0, limit);
+    const liveApiUrl = `https://jiosaavn-api.vercel.app/search?query=${encodeURIComponent(cleanQ)}`;
+    const liveRes = await fetch(liveApiUrl, { signal: AbortSignal.timeout(2500) });
+    if (liveRes.ok) {
+      const data = await liveRes.json();
+      parseResults(data);
+      if (results.length > 0) return results.slice(0, limit);
+    }
   } catch (e) {}
 
   return results.slice(0, limit);
@@ -854,150 +843,212 @@ function isSaavnResultMatching(saavnTrack, requestedTrack) {
  * 
  * This ensures every language gets its ORIGINAL studio master audio with authentic vocals.
  */
-export async function resolveFullAudioStream(track) {
+const IN_FLIGHT_STREAM_RESOLUTIONS = new Map();
+
+function getTrackCacheKey(track) {
+  const cleanTitle = (track?.title || '').replace(/\(.*?\)|\[.*?\]|ft\..*|feat\..*|Official.*|Video.*/gi, '').trim();
+  const cleanArtist = (track?.artist || '').split(',')[0].split('&')[0].split('ft.')[0].trim();
+  return {
+    cleanTitle,
+    cleanArtist,
+    cacheKey: `${cleanTitle.toLowerCase()}___${cleanArtist.toLowerCase()}`
+  };
+}
+
+function upgradeSaavnUrl(url) {
+  if (url && typeof url === 'string' && url.includes('saavncdn.com')) {
+    return url.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
+  }
+  return url;
+}
+
+function isUsableDirectUrl(url, excludedUrls = null) {
+  if (!url || typeof url !== 'string') return false;
+  if (!url.startsWith('http')) return false;
+  if (url === 'yt-iframe') return false;
+  if (url.includes('preview') || url.includes('audio-ssl.itunes.apple.com') || url.includes('mzstatic')) return false;
+  if (excludedUrls && excludedUrls.has(url)) return false;
+  return true;
+}
+
+/**
+ * Synchronous 0ms direct stream URL lookup (in-memory cache, track.streamUrl,
+ * PERMANENT_STREAM_MAP, or memory-cached localStorage cache).
+ */
+export function getInstantStreamSync(track, excludedUrls = null) {
   if (!track) return null;
+  const { cleanTitle, cacheKey } = getTrackCacheKey(track);
 
-  const cleanTitle = (track.title || '').replace(/\(.*?\)|\[.*?\]|ft\..*|feat\..*|Official.*|Video.*/gi, '').trim();
-  const cleanArtist = (track.artist || '').split(',')[0].split('&')[0].split('ft.')[0].trim();
-  const cacheKey = `${cleanTitle.toLowerCase()}___${cleanArtist.toLowerCase()}`;
-
-  // 0A. Check in-memory session cache
-  if (RESOLVED_STREAM_CACHE.has(cacheKey)) {
-    return RESOLVED_STREAM_CACHE.get(cacheKey);
+  // 0A. In-memory session cache (only direct http URLs here)
+  const mem = RESOLVED_STREAM_CACHE.get(cacheKey);
+  if (mem && isUsableDirectUrl(mem.streamUrl, excludedUrls)) {
+    return mem;
   }
 
-  // 0B. Check pre-embedded native streamUrl
-  if (track.streamUrl && 
-      track.streamUrl.startsWith('http') && 
-      !track.streamUrl.includes('preview') && 
-      !track.streamUrl.includes('audio-ssl.itunes.apple.com') && 
-      !track.streamUrl.includes('mzstatic') && 
-      track.streamUrl !== 'yt-iframe' &&
-      (track.duration || 0) > 40) {
-    let sUrl = track.streamUrl;
-    if (sUrl.includes('saavncdn.com')) {
-      sUrl = sUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
+  // 0B. Pre-embedded native streamUrl
+  if ((track.duration || 0) > 40 && isUsableDirectUrl(track.streamUrl, excludedUrls)) {
+    const sUrl = upgradeSaavnUrl(track.streamUrl);
+    if (!excludedUrls || !excludedUrls.has(sUrl)) {
+      const resolved = {
+        streamUrl: sUrl,
+        duration: track.duration || 220,
+        source: track.source || 'Studio Master Audio (320kbps Lossless)'
+      };
+      RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+      return resolved;
     }
-    const resolved = {
-      streamUrl: sUrl,
-      duration: track.duration || 220,
-      source: track.source || 'Studio Master Audio (320kbps Lossless)'
-    };
-    RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-    savePersistedStream(cacheKey, resolved);
-    return resolved;
   }
 
-  // 0C. Check PERMANENT_STREAM_MAP for zero-network instantaneous resolution
+  // 0C. PERMANENT_STREAM_MAP (instant zero-network 320kbps master)
   const permanentDirect = PERMANENT_STREAM_MAP[track.title] || PERMANENT_STREAM_MAP[cleanTitle];
   if (permanentDirect) {
-    let pUrl = permanentDirect;
-    if (pUrl.includes('saavncdn.com')) {
-      pUrl = pUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
+    const pUrl = upgradeSaavnUrl(permanentDirect);
+    if (isUsableDirectUrl(pUrl, excludedUrls)) {
+      const resolved = {
+        streamUrl: pUrl,
+        duration: track.duration || 220,
+        source: 'Studio Master Audio (320kbps Lossless)'
+      };
+      RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+      return resolved;
     }
-    const resolved = {
-      streamUrl: pUrl,
-      duration: track.duration || 220,
-      source: 'Studio Master Audio (320kbps Lossless)'
-    };
-    RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-    savePersistedStream(cacheKey, resolved);
-    return resolved;
   }
 
-  // 0D. Check LocalStorage Persistent Cache (retained forever across browser sessions & reloads)
+  // 0D. Memory-cached LocalStorage persistent cache
   const persisted = getPersistedStream(cacheKey);
-  if (persisted && persisted.streamUrl && persisted.streamUrl.startsWith('http')) {
-    if (persisted.streamUrl.includes('saavncdn.com')) {
-      persisted.streamUrl = persisted.streamUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
-    }
-    RESOLVED_STREAM_CACHE.set(cacheKey, persisted);
-    return persisted;
-  }
-
-  const isIndianOrHindi = isHindiTrack(track);
-
-  // 1. TIER 1: For Hindi/Bollywood/Indian tracks, resolve genuine 320kbps JioSaavn Master Audio FIRST!
-  if (isIndianOrHindi) {
-    const query = `${cleanTitle} ${cleanArtist}`.trim() || track.title || '';
-    if (query.length > 1) {
-      try {
-        const saavnResults = await searchJioSaavnDirect(query, 3);
-        if (saavnResults && saavnResults.length > 0) {
-          const verified = saavnResults.find(s => s.streamUrl && s.streamUrl.startsWith('http') && !s.streamUrl.includes('preview') && isSaavnResultMatching(s, track));
-          if (verified) {
-            let sUrl = verified.streamUrl;
-            if (sUrl.includes('saavncdn.com')) {
-              sUrl = sUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
-            }
-            const resolved = {
-              streamUrl: sUrl,
-              duration: track.duration || verified.duration || 220,
-              source: 'Studio Master Audio (320kbps Lossless)'
-            };
-            RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-            savePersistedStream(cacheKey, resolved);
-            return resolved;
-          }
-        }
-      } catch (e) {}
+  if (persisted && persisted.streamUrl) {
+    const pUrl = upgradeSaavnUrl(persisted.streamUrl);
+    if (isUsableDirectUrl(pUrl, excludedUrls)) {
+      const resolved = { ...persisted, streamUrl: pUrl };
+      RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+      return resolved;
     }
   }
 
-  let ytIdToUse = track.ytId || (track.id && track.id.startsWith('ytm-') ? track.id.replace('ytm-', '') : null);
+  return null;
+}
 
-  // 2. TIER 2: Fast YouTube ID playback (with enforced HD 1080p Studio Audio)
+/**
+ * Evicts a broken/404 stream URL from session and persistent caches so it is never retried.
+ */
+export function invalidateCachedStream(track, badUrl) {
+  if (!track) return;
+  const { cacheKey } = getTrackCacheKey(track);
+  const mem = RESOLVED_STREAM_CACHE.get(cacheKey);
+  if (mem && (!badUrl || mem.streamUrl === badUrl)) {
+    RESOLVED_STREAM_CACHE.delete(cacheKey);
+  }
+  const persisted = getPersistedStream(cacheKey);
+  if (persisted && (!badUrl || persisted.streamUrl === badUrl)) {
+    deletePersistedStream(cacheKey);
+  }
+}
+
+export async function resolveFullAudioStream(track, excludedUrls = null) {
+  if (!track) return null;
+
+  const { cleanTitle, cleanArtist, cacheKey } = getTrackCacheKey(track);
+
+  // 0. Check all instant 0ms direct native sources first
+  const instant = getInstantStreamSync(track, excludedUrls);
+  if (instant) {
+    savePersistedStream(cacheKey, instant);
+    return instant;
+  }
+
+  // 1. Check cached yt-iframe resolution
+  const mem = RESOLVED_STREAM_CACHE.get(cacheKey);
+  if (mem && mem.streamUrl === 'yt-iframe' && mem.ytId) {
+    return mem;
+  }
+
+  // 2. If track already has a YouTube ID, return it IMMEDIATELY (0ms)
+  // Avoids waiting 1.5–4s on external JioSaavn proxy endpoints that currently fail or return no stream URL.
+  let ytIdToUse = track.ytId || (track.id && String(track.id).startsWith('ytm-') ? String(track.id).replace('ytm-', '') : null);
   if (ytIdToUse && ytIdToUse.length >= 8) {
     const resolved = { streamUrl: 'yt-iframe', ytId: ytIdToUse, source: 'Studio Master Audio (Hi-Res HD)', duration: track.duration || 220 };
     RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
     return resolved;
   }
 
-  // 3. TIER 3: Fast on-demand YouTube ID resolution using active Invidious/Piped fleet (<400ms)
-  try {
-    const foundYtId = await resolveYouTubeVideoId(cleanTitle, cleanArtist);
-    if (foundYtId && foundYtId.length >= 8) {
-      ytIdToUse = foundYtId;
-      track.ytId = foundYtId;
-      const resolved = { streamUrl: 'yt-iframe', ytId: foundYtId, source: 'Studio Master Audio (Hi-Res HD)', duration: track.duration || 220 };
-      RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-      return resolved;
-    }
-  } catch (e) {}
-
-  // 4. TIER 4: YouTube Music search fallback
-  try {
-    const fallbackSearch = await searchYouTubeMusic(`${cleanTitle} ${cleanArtist}`, 2);
-    if (fallbackSearch && fallbackSearch.length > 0 && fallbackSearch[0].ytId) {
-      track.ytId = fallbackSearch[0].ytId;
-      const resolved = { streamUrl: 'yt-iframe', ytId: fallbackSearch[0].ytId, source: 'Studio Master Audio (Hi-Res HD)', duration: track.duration || 220 };
-      RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-      return resolved;
-    }
-  } catch (e) {}
-
-  // 5. TIER 5: General JioSaavn search fallback for non-Hindi tracks
-  const query = `${cleanTitle} ${cleanArtist}`.trim() || track.title || '';
-  if (query.length > 1) {
-    try {
-      const saavnResults = await searchJioSaavnDirect(query, 3);
-      if (saavnResults && saavnResults.length > 0) {
-        const verified = saavnResults.find(s => s.streamUrl && s.streamUrl.startsWith('http') && !s.streamUrl.includes('preview') && isSaavnResultMatching(s, track));
-        if (verified) {
-          let sUrl = verified.streamUrl;
-          if (sUrl.includes('saavncdn.com')) {
-            sUrl = sUrl.replace(/_(96|160|48)\.(mp4|m4a)/i, '_320.$2');
-          }
-          const resolved = { streamUrl: sUrl, duration: track.duration || 220, source: 'Studio Master Audio (320kbps Lossless)' };
-          RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
-          savePersistedStream(cacheKey, resolved);
-          return resolved;
-        }
-      }
-    } catch (e) {}
+  // Deduplicate concurrent async resolution for the same track
+  const inFlightKey = `${cacheKey}__${excludedUrls ? excludedUrls.size : 0}`;
+  if (IN_FLIGHT_STREAM_RESOLUTIONS.has(inFlightKey)) {
+    return IN_FLIGHT_STREAM_RESOLUTIONS.get(inFlightKey);
   }
 
-  return null;
+  const resolvePromise = (async () => {
+    const isLocal = typeof window !== 'undefined' && (
+      window.location?.hostname === 'localhost' ||
+      window.location?.hostname === '127.0.0.1' ||
+      window.location?.port === '3000' ||
+      window.location?.port === '5173'
+    );
+
+    // 3. On local backend (real decrypted 320k MP4s available) + Hindi tracks, race/query local JioSaavn first
+    if (isLocal && isHindiTrack(track)) {
+      const query = `${cleanTitle} ${cleanArtist}`.trim() || track.title || '';
+      if (query.length > 1) {
+        try {
+          const saavnResults = await searchJioSaavnDirect(query, 3);
+          if (saavnResults && saavnResults.length > 0) {
+            const verified = saavnResults.find(s => isUsableDirectUrl(upgradeSaavnUrl(s.streamUrl), excludedUrls) && isSaavnResultMatching(s, track));
+            if (verified) {
+              const sUrl = upgradeSaavnUrl(verified.streamUrl);
+              const resolved = {
+                streamUrl: sUrl,
+                duration: track.duration || verified.duration || 220,
+                source: 'Studio Master Audio (320kbps Lossless)'
+              };
+              RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+              savePersistedStream(cacheKey, resolved);
+              return resolved;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
+    // 4. Parallel on-demand YouTube ID resolution (Invidious/Piped/local backend raced concurrently)
+    try {
+      const foundYtId = await resolveYouTubeVideoId(cleanTitle, cleanArtist);
+      if (foundYtId && foundYtId.length >= 8) {
+        track.ytId = foundYtId;
+        const resolved = { streamUrl: 'yt-iframe', ytId: foundYtId, source: 'Studio Master Audio (Hi-Res HD)', duration: track.duration || 220 };
+        RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+        return resolved;
+      }
+    } catch (e) {}
+
+    // 5. On local backend only, try general JioSaavn fallback for non-Hindi tracks
+    if (isLocal) {
+      const query = `${cleanTitle} ${cleanArtist}`.trim() || track.title || '';
+      if (query.length > 1) {
+        try {
+          const saavnResults = await searchJioSaavnDirect(query, 3);
+          if (saavnResults && saavnResults.length > 0) {
+            const verified = saavnResults.find(s => isUsableDirectUrl(upgradeSaavnUrl(s.streamUrl), excludedUrls) && isSaavnResultMatching(s, track));
+            if (verified) {
+              const sUrl = upgradeSaavnUrl(verified.streamUrl);
+              const resolved = { streamUrl: sUrl, duration: track.duration || 220, source: 'Studio Master Audio (320kbps Lossless)' };
+              RESOLVED_STREAM_CACHE.set(cacheKey, resolved);
+              savePersistedStream(cacheKey, resolved);
+              return resolved;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
+    return null;
+  })();
+
+  IN_FLIGHT_STREAM_RESOLUTIONS.set(inFlightKey, resolvePromise);
+  try {
+    return await resolvePromise;
+  } finally {
+    IN_FLIGHT_STREAM_RESOLUTIONS.delete(inFlightKey);
+  }
 }
 
 export async function resolveExactTrackStream(track) {
@@ -1015,6 +1066,8 @@ const musicService = {
   fetchTrendingTracks,
   normalizeTrack,
   decryptSaavnMediaUrl,
+  getInstantStreamSync,
+  invalidateCachedStream,
   resolveFullAudioStream,
   resolveExactTrackStream,
   calculateTrackRelevance,
