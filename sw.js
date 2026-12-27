@@ -1,25 +1,38 @@
-const CACHE_NAME = 'pulse-music-v4.5.0';
+const CACHE_NAME = 'pulse-music-v5.4.0';
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/pulse-logo.png',
-  '/pulse-logo.svg',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/icon.ico',
-  '/vendor/fontawesome/css/all.min.css',
-  '/vendor/fontawesome/webfonts/fa-solid-900.woff2',
-  '/vendor/fontawesome/webfonts/fa-regular-400.woff2',
-  '/vendor/fontawesome/webfonts/fa-brands-400.woff2'
+  './',
+  './index.html',
+  './manifest.json',
+  './pulse-logo.png',
+  './pulse-logo.svg',
+  './favicon.ico',
+  './apple-touch-icon.png',
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon.ico',
+  './avatars/avatar-dj.svg',
+  './avatars/avatar-vinyl.svg',
+  './avatars/avatar-equalizer.svg',
+  './avatars/avatar-synthwave.svg',
+  './avatars/avatar-lofi.svg',
+  './avatars/avatar-rock.svg',
+  './vendor/fontawesome/css/all.min.css',
+  './vendor/fontawesome/webfonts/fa-solid-900.woff2',
+  './vendor/fontawesome/webfonts/fa-regular-400.woff2',
+  './vendor/fontawesome/webfonts/fa-brands-400.woff2'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn('[Pulse SW] Non-blocking cache warning:', err);
-      });
+      return Promise.allSettled(
+        STATIC_ASSETS.map((asset) =>
+          cache.add(asset).catch((err) => {
+            console.warn('[Pulse SW] Non-blocking cache warning:', asset, err);
+          })
+        )
+      );
     })
   );
   self.skipWaiting();
@@ -50,22 +63,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Do not intercept auth handlers or internal API endpoints
+  // Do not intercept auth handlers, internal API endpoints, or the service worker script itself
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/__/auth/') ||
     url.pathname.includes('googleapis') ||
-    url.pathname.includes('google.com')
+    url.pathname.includes('google.com') ||
+    url.pathname.endsWith('/sw.js')
   ) {
     return;
   }
 
-  // Network-First for navigation, HTML and JS scripts (Guarantees fresh code)
+  // Network-First for navigation, HTML, JS scripts, and manifest (Guarantees fresh code & PWA metadata)
   if (
     event.request.mode === 'navigate' ||
     event.request.destination === 'document' ||
     url.pathname.endsWith('.html') ||
-    url.pathname.endsWith('.js')
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('/manifest.json')
   ) {
     event.respondWith(
       fetch(event.request)
@@ -76,7 +91,15 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => caches.match(event.request))
+        .catch(() =>
+          caches.match(event.request, { ignoreSearch: true }).then((match) => {
+            if (match) return match;
+            if (event.request.mode === 'navigate' || event.request.destination === 'document') {
+              return caches.match('./index.html', { ignoreSearch: true });
+            }
+            return undefined;
+          })
+        )
     );
     return;
   }
