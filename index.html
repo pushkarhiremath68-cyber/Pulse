@@ -36,7 +36,7 @@
   <link rel="preconnect" href="https://i.ytimg.com">
   
   <!-- PWA & Multi-Platform Meta Tags -->
-  <link rel="manifest" href="./assets/manifest-CApwAya8.json">
+  <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#000000">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -48,27 +48,27 @@
   <meta name="msapplication-config" content="none">
 
   <!-- Icons (Multi-Resolution & Platform Specific) -->
-  <link rel="icon" type="image/x-icon" href="/favicon.ico">
-  <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico">
-  <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
-  <link rel="icon" type="image/png" sizes="16x16" href="/icons/icon-16.png">
-  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
-  <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
-  <link rel="apple-touch-icon" sizes="512x512" href="/icon-512.png">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/x-icon" href="./favicon.ico">
+  <link rel="shortcut icon" type="image/x-icon" href="./favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/icon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="./icons/icon-16.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="512x512" href="./icon-512.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <link rel="mask-icon" href="data:image/svg+xml,%3csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%201024%201024'%20width='1024'%20height='1024'%3e%3cdefs%3e%3c!--%20Ultra%20HD%20Purple%20Radial%20Glow%20Background%20--%3e%3cradialGradient%20id='bg-purple-hd'%20cx='50%25'%20cy='50%25'%20r='65%25'%3e%3cstop%20offset='0%25'%20stop-color='%239333ea'/%3e%3cstop%20offset='50%25'%20stop-color='%238b5cf6'/%3e%3cstop%20offset='100%25'%20stop-color='%237c3aed'/%3e%3c/radialGradient%3e%3c!--%20Crisp%20Soft%20Ambient%20Drop%20Shadow%20--%3e%3cfilter%20id='soft-shadow'%20x='-20%25'%20y='-20%25'%20width='140%25'%20height='140%25'%3e%3cfeGaussianBlur%20stdDeviation='12'%20result='blur'/%3e%3cfeOffset%20dx='0'%20dy='8'%20result='offset'/%3e%3cfeComponentTransfer%3e%3cfeFuncA%20type='linear'%20slope='0.25'/%3e%3c/feComponentTransfer%3e%3cfeMerge%3e%3cfeMergeNode/%3e%3cfeMergeNode%20in='SourceGraphic'/%3e%3c/feMerge%3e%3c/filter%3e%3c/defs%3e%3c!--%20High-Res%20Vibrant%20Purple%20Background%20Container%20with%20Smooth%20Rounded%20Corners%20--%3e%3crect%20width='1024'%20height='1024'%20rx='224'%20fill='url(%23bg-purple-hd)'/%3e%3c!--%20Iconic%20Centered%20High-Definition%20Black%20Audio%20Waveform%20Pulse%20--%3e%3cg%20filter='url(%23soft-shadow)'%3e%3cpath%20d='M%20160%20512%20L%20280%20512%20L%20340%20400%20L%20405%20630%20L%20470%20230%20L%20540%20790%20L%20605%20320%20L%20670%20610%20L%20730%20400%20L%20790%20512%20L%20864%20512'%20fill='none'%20stroke='%2309090b'%20stroke-width='54'%20stroke-linecap='round'%20stroke-linejoin='round'/%3e%3c/g%3e%3c/svg%3e" color="#8b5cf6">
 
   <!-- Open Graph & Social Cards -->
   <meta property="og:title" content="Pulse Music - Unlimited Free Music & Live Synced Lyrics">
   <meta property="og:description" content="Stream millions of songs ad-free with real-time live synchronized lyrics on Pulse Music.">
-  <meta property="og:image" content="/pulse-logo.png">
+  <meta property="og:image" content="./pulse-logo.png">
   <meta property="og:type" content="music.song">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Pulse Music">
   <meta name="twitter:description" content="High-Fidelity Lossless Global Music Streaming with Synced Lyrics">
-  <meta name="twitter:image" content="/pulse-logo.png">
+  <meta name="twitter:image" content="./pulse-logo.png">
   
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -252,8 +252,8 @@
           <!-- Header Actions -->
           <div class="header-actions">
             <!-- Hidden install button to satisfy script references without visual clutter -->
-            <button id="header-install-btn" style="display: none;" class="btn-download-header hidden" onclick="window.innerWidth <= 768 ? window.triggerPWAInstall() : window.openDownloadModal()" title="Install App">
-              <i class="fa-solid fa-arrow-down-to-bracket"></i>
+            <button id="header-install-btn" class="btn-download-header" onclick="window.innerWidth <= 768 ? window.triggerPWAInstall() : window.openDownloadModal()" title="Install App" aria-label="Install App">
+              <i class="fa-solid fa-download"></i>
             </button>
 
             <!-- Pulse AI Assistant Button (Monochrome Luxury Black & White) -->
@@ -1340,7 +1340,7 @@
           </div>
         </div>
 
-        <!-- 5. macOS Dock & Desktop Shortcut -->
+        <!-- 5. macOS Dock & Desktop App -->
         <div class="download-card-tile" data-category="mac" style="display: flex; flex-direction: column; gap: 0.85rem; padding: 1.15rem 1.25rem; border-radius: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12);">
           <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
             <div style="display: flex; align-items: center; gap: 1rem;">
@@ -1348,15 +1348,27 @@
                 <i class="fa-brands fa-apple"></i>
               </div>
               <div>
-                <div style="font-weight: 800; font-size: 0.96rem; color: #fff;">macOS Dock & Desktop Shortcut</div>
-                <div style="font-size: 0.78rem; color: var(--text-secondary);">Instant macOS shortcut with official Pulse icon  Zero warnings</div>
+                <div style="font-weight: 800; font-size: 0.96rem; color: #fff;">macOS Dock & Desktop App</div>
+                <div style="font-size: 0.78rem; color: var(--text-secondary);">Standalone Dock App (Safari / Chrome / Edge) with official Pulse icon  Zero warnings</div>
               </div>
             </div>
             <span style="font-size: 0.72rem; padding: 3px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); color: #fff; font-weight: 700;">0 MB  No Warnings</span>
           </div>
+          <div style="background: rgba(255,255,255,0.04); border-radius: 12px; padding: 0.85rem 1rem; border: 1px solid rgba(255,255,255,0.12);">
+            <div style="font-size: 0.82rem; font-weight: 700; color: #fff; margin-bottom: 0.35rem;">
+              <i class="fa-brands fa-apple"></i> Install as a Native Mac Web App:
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.78rem; color: #f1f5f9; line-height: 1.4;">
+              <div><strong style="color: #c084fc;">Safari (macOS Sonoma+):</strong> Click <strong>File → Add to Dock…</strong> in the top menu bar, then click <strong>Add</strong>.</div>
+              <div><strong style="color: #38bdf8;">Chrome / Edge:</strong> Click <strong>"Install App on Mac"</strong> below or the <strong>Install icon</strong> in the address bar.</div>
+            </div>
+          </div>
           <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; padding-top: 0.4rem; border-top: 1px solid rgba(255,255,255,0.06);">
-            <button class="btn-primary-play" style="padding: 0.55rem 1.1rem; font-size: 0.82rem;" onclick="window.downloadMacShortcut()">
-              <i class="fa-solid fa-arrow-down"></i> Download Mac Shortcut (Recommended)
+            <button class="btn-primary-play" style="padding: 0.55rem 1.15rem; font-size: 0.82rem;" onclick="window.triggerPWAInstall()">
+              <i class="fa-solid fa-download"></i> Install App on Mac
+            </button>
+            <button class="btn-secondary-install" style="padding: 0.55rem 1.1rem; font-size: 0.8rem;" onclick="window.downloadMacShortcut()">
+              <i class="fa-solid fa-arrow-down"></i> Download Mac Shortcut
             </button>
             <button class="btn-secondary-install" style="padding: 0.55rem 1rem; font-size: 0.8rem;" onclick="window.downloadMacDmg()">
               <i class="fa-brands fa-apple"></i> Download DMG (.dmg)

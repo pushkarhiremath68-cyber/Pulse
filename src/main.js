@@ -4015,7 +4015,9 @@ import {
   // Client-Side Windows .URL Shortcut Generator
   window.downloadWindowsShortcut = function() {
     try {
-      const urlContent = `[InternetShortcut]\r\nURL=https://pulse-music-app-68.web.app/\r\nIconFile=https://pulse-music-app-68.web.app/icons/icon.ico\r\nIconIndex=0\r\n[{000214A0-0000-0000-C000-000000000046}]\r\nProp3=19,0\r\n`;
+      const appUrl = window.location.href.split('#')[0].split('?')[0];
+      const iconUrl = new URL('./icons/icon.ico', appUrl).href;
+      const urlContent = `[InternetShortcut]\r\nURL=${appUrl}\r\nIconFile=${iconUrl}\r\nIconIndex=0\r\n[{000214A0-0000-0000-C000-000000000046}]\r\nProp3=19,0\r\n`;
       const blob = new Blob([urlContent], { type: 'application/x-mswinurl;charset=utf-8' });
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -4247,18 +4249,21 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
   // ---------------------------------------------------------------------------
   // INITIALIZATION ON DOM READY & PWA COLD-START
   // ---------------------------------------------------------------------------
-  function applyPWAUIState() {
-    const isStandalone = Boolean(
+  function isRunningStandalone() {
+    return Boolean(
       (typeof window.matchMedia === 'function' && (
         window.matchMedia('(display-mode: standalone)').matches ||
         window.matchMedia('(display-mode: fullscreen)').matches ||
         window.matchMedia('(display-mode: minimal-ui)').matches
       )) ||
       (typeof window.navigator !== 'undefined' && window.navigator.standalone === true) ||
-      (typeof window.location !== 'undefined' && window.location.search && window.location.search.includes('source=pwa')) ||
       (typeof document !== 'undefined' && document.referrer && document.referrer.includes('android-app://')) ||
       Boolean(window.electronAPI && window.electronAPI.isElectron)
     );
+  }
+
+  function applyPWAUIState() {
+    const isStandalone = isRunningStandalone();
     
     if (isStandalone) {
       document.body.classList.add('is-pwa-standalone');
@@ -4297,6 +4302,20 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
         pwaModalBtn.classList.add('btn-secondary-install');
         pwaModalBtn.style.pointerEvents = 'none';
         pwaModalBtn.style.opacity = '0.75';
+      }
+    } else {
+      document.body.classList.remove('is-pwa-installed');
+      const headerInstallBtn = document.getElementById('header-install-btn');
+      if (headerInstallBtn) headerInstallBtn.style.display = '';
+      const sideInstallBtn = document.querySelector('.sidebar-footer button[onclick*="openDownloadModal"]');
+      if (sideInstallBtn) sideInstallBtn.style.display = '';
+      const pwaModalBtn = document.getElementById('pwa-install-btn');
+      if (pwaModalBtn) {
+        pwaModalBtn.innerHTML = '<i class="fa-solid fa-download"></i> Install / Add App';
+        pwaModalBtn.classList.add('btn-primary-play');
+        pwaModalBtn.classList.remove('btn-secondary-install');
+        pwaModalBtn.style.pointerEvents = '';
+        pwaModalBtn.style.opacity = '';
       }
     }
   }
@@ -4617,12 +4636,12 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     deferredPrompt = e;
-    
-    const isInstalled = document.body.classList.contains('is-pwa-standalone') || 
-                        document.body.classList.contains('is-pwa-installed') ||
-                        (function() {
-                          try { return localStorage.getItem('pulse_app_installed') === 'true'; } catch (err) { return false; }
-                        })();
+
+    // If the browser offers to install while not in standalone mode, clear any stale installed flag
+    if (!isRunningStandalone()) {
+      try { localStorage.removeItem('pulse_app_installed'); } catch (err) {}
+      applyPWAUIState();
+    }
 
     // Do not aggressively pop up install banner on timer; keep available for user action
     window.__canInstallPWA = true;
@@ -4646,35 +4665,52 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
 
     if (deferredPrompt) {
       try {
-        deferredPrompt.prompt();
-        const { outcome } = await deferredPrompt.userChoice;
+        const promptEvent = deferredPrompt;
+        deferredPrompt = null;
+        await promptEvent.prompt();
+        const { outcome } = await promptEvent.userChoice;
         if (outcome === 'accepted') {
-          deferredPrompt = null;
           try { localStorage.setItem('pulse_app_installed', 'true'); } catch (e) {}
           applyPWAUIState();
           window.closeDownloadModal();
-          window.showToast('🚀 Pulse Music installed on your device! Check your Home Screen / Taskbar.', 'success', 6000);
+          window.showToast('🚀 Pulse Music installed on your device! Check your Home Screen / Dock / Taskbar.', 'success', 6000);
           return;
         }
+        window.__canInstallPWA = false;
+        return;
       } catch (err) {
         console.warn('PWA prompt error:', err);
       }
     }
     
-    // If native prompt is not available, download the desktop shortcut immediately + show instructions
-    const plat = window.detectUserPlatform ? window.detectUserPlatform() : 'windows';
-    if (plat === 'windows' || plat === 'pwa') {
-      window.downloadWindowsShortcut();
-      window.showToast('💡 Tip: Click the [ ⊕ Install ] icon in your Chrome address bar or double-click the downloaded shortcut!', 'info', 7000);
+    // Native prompt is unavailable (e.g. iOS Safari, macOS Safari, Firefox, or already dismissed):
+    // show crisp platform-specific PWA install instructions instead of unexpected file downloads
+    const plat = window.detectUserPlatform ? window.detectUserPlatform() : 'pwa';
+    if (plat === 'ios') {
+      if (typeof window.showIosAddHomeGuide === 'function') {
+        window.showIosAddHomeGuide();
+      } else {
+        window.openDownloadModal('ios');
+      }
+      window.showToast('Tap Share in Safari, then "Add to Home Screen" to install Pulse!', 'info', 6000);
     } else if (plat === 'mac') {
-      window.downloadMacShortcut();
+      if (typeof window.openDownloadModal === 'function') window.openDownloadModal('mac');
+      window.showToast('In Safari click File → Add to Dock… • In Chrome/Edge click the Install icon in the address bar!', 'info', 7000);
+    } else if (plat === 'windows') {
+      if (typeof window.openDownloadModal === 'function') window.openDownloadModal('windows');
+      window.showToast('Click the Install icon in the Chrome/Edge address bar (or Menu → Apps → Install this site as an app)!', 'info', 7000);
+    } else if (plat === 'android') {
+      if (typeof window.openDownloadModal === 'function') window.openDownloadModal('android');
+      window.showToast('Tap your browser menu (⋮) and select "Install app" or "Add to Home screen"!', 'info', 6000);
     } else {
-      window.showToast('To install Pulse, tap the Share/Menu button in your browser and select "Add to Home Screen" 📱', 'info', 6000);
+      if (typeof window.openDownloadModal === 'function') window.openDownloadModal('all');
+      window.showToast('Use your browser menu or address-bar Install icon to add Pulse as an app!', 'info', 6000);
     }
   };
 
   window.addEventListener('appinstalled', () => {
     deferredPrompt = null;
+    window.__canInstallPWA = false;
     try { localStorage.setItem('pulse_app_installed', 'true'); } catch (e) {}
     applyPWAUIState();
     window.showToast('Pulse Music installed successfully! Enjoy your ad-free music 🎧', 'success', 6000);
@@ -4682,7 +4718,7 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js')
+      navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
         .then(reg => {
           console.log('Pulse PWA Service Worker registered:', reg.scope);
           // Check for service worker updates

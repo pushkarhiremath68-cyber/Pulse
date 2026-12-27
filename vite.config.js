@@ -245,7 +245,27 @@ function pulseApiPlugin() {
 
 export default defineConfig({
   base: './',
-  plugins: [pulseApiPlugin()],
+  plugins: [
+    pulseApiPlugin(),
+    {
+      name: 'pulse-preserve-manifest-path',
+      enforce: 'post',
+      generateBundle(_, bundle) {
+        for (const key of Object.keys(bundle)) {
+          if (/^assets\/manifest-.*\.json$/.test(key)) {
+            delete bundle[key];
+          }
+        }
+        const htmlAsset = bundle['index.html'];
+        if (htmlAsset && htmlAsset.type === 'asset' && typeof htmlAsset.source === 'string') {
+          htmlAsset.source = htmlAsset.source.replace(
+            /href="\.\/assets\/manifest-[^"]+\.json"/g,
+            'href="./manifest.json"'
+          );
+        }
+      }
+    }
+  ],
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

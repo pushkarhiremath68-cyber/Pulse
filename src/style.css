@@ -3851,9 +3851,23 @@ section.filter-pills-bar {
 
   #header-download-btn,
   #header-lyrics-btn,
-  #header-auth-btn,
-  #header-install-btn {
+  #header-auth-btn {
     display: none !important;
+  }
+
+  #header-install-btn {
+    display: inline-flex !important;
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    max-width: 38px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 50% !important;
+    justify-content: center !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+    box-sizing: border-box !important;
   }
   
   .hide-on-mobile {
