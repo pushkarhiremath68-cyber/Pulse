@@ -315,10 +315,62 @@
     return dynamicHarmonicArt;
   }
 
+  // Clean any previously mis-cached non-artwork lookups from older versions
+  try {
+    let pruned = false;
+    ['user avatar:::', 'preview:::', 'profile:::', 'pulse logo:::', 'pulse music:::'].forEach((badKey) => {
+      if (Object.prototype.hasOwnProperty.call(healedArtworksCache, badKey)) {
+        delete healedArtworksCache[badKey];
+        pruned = true;
+      }
+    });
+    if (pruned) writeCache(CACHE_KEYS.COVERS, healedArtworksCache);
+  } catch (e) {}
+
+  // Never let the album-cover healer touch user avatars, UI icons, or brand logos
+  function isNonArtworkImage(img) {
+    if (!img || img.tagName !== 'IMG') return true;
+    if (img.dataset && img.dataset.noHeal === 'true') return true;
+
+    const id = img.id || '';
+    if (id === 'header-user-pfp' || id === 'auth-user-avatar' || id === 'pfp-modal-preview-img') {
+      return true;
+    }
+    if (id === 'player-thumb' || id === 'drawer-np-thumb') {
+      const rawSrc = img.getAttribute('src') || '';
+      if (!rawSrc.trim() || rawSrc.includes('pulse-logo')) return true;
+    }
+
+    if (
+      img.classList && (
+        img.classList.contains('header-pfp-img') ||
+        img.classList.contains('brand-logo-img') ||
+        img.classList.contains('auth-gate-logo')
+      )
+    ) {
+      return true;
+    }
+
+    if (
+      typeof img.closest === 'function' &&
+      img.closest('#header-auth-btn, #mobile-header-profile-btn, #auth-modal, #pfp-customizer-modal, .preset-avatar-btn, #avatar-presets-grid')
+    ) {
+      return true;
+    }
+
+    const rawSrc = img.getAttribute('src') || '';
+    if (rawSrc.includes('pulse-logo') || rawSrc.includes('/avatars/')) {
+      return true;
+    }
+
+    return false;
+  }
+
   // Intercepts broken image load events at capture phase
   function handleImageError(e) {
     const target = e.target;
     if (!target || target.tagName !== 'IMG') return;
+    if (isNonArtworkImage(target)) return;
 
     // Clear inline onerror to stop recursive loops
     target.onerror = null;
@@ -372,6 +424,7 @@
 
     const brokenImgs = rootNode.querySelectorAll('img');
     brokenImgs.forEach(img => {
+      if (isNonArtworkImage(img)) return;
       const src = img.getAttribute('src') || img.src || '';
       const isPlaceholder = !src ||
         src.includes('photo-1511671782779-c97d3d27a1d4') ||

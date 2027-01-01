@@ -4884,12 +4884,12 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
   };
 
   const AVATAR_PRESETS = [
-    'https://api.dicebear.com/7.x/bottts/svg?seed=PulseNeon',
-    'https://api.dicebear.com/7.x/bottts/svg?seed=CyberBass',
-    'https://api.dicebear.com/7.x/bottts/svg?seed=ElectroBeat',
-    'https://api.dicebear.com/7.x/bottts/svg?seed=AcousticWave',
-    'https://api.dicebear.com/7.x/bottts/svg?seed=SynthStar',
-    'https://api.dicebear.com/7.x/bottts/svg?seed=SonicFlow'
+    './avatars/avatar-dj.svg',
+    './avatars/avatar-vinyl.svg',
+    './avatars/avatar-equalizer.svg',
+    './avatars/avatar-synthwave.svg',
+    './avatars/avatar-lofi.svg',
+    './avatars/avatar-rock.svg'
   ];
 
   window.toggleAvatarPicker = function(force = null) {
@@ -4902,21 +4902,9 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
     if (isHidden && grid && grid.children.length === 0) {
       grid.innerHTML = AVATAR_PRESETS.map((url, idx) => `
         <button onclick="window.selectPresetAvatar('${url}')" style="width: 48px; height: 48px; border-radius: 12px; background: rgba(255,255,255,0.06); border: 1.5px solid rgba(168,85,247,0.4); padding: 3px; cursor: pointer; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">
-          <img src="${url}" alt="Avatar ${idx+1}" style="width: 100%; height: 100%; border-radius: 8px; object-fit: contain;">
+          <img src="${url}" alt="Avatar ${idx+1}" data-no-heal="true" style="width: 100%; height: 100%; border-radius: 8px; object-fit: contain;">
         </button>
       `).join('');
-    }
-  };
-
-  window.selectPresetAvatar = async function(url) {
-    try {
-      const updated = await updateUserProfile({ avatar: url });
-      window.toggleAvatarPicker(false);
-      updateAuthModalContent();
-      renderHeaderAuthButton(updated);
-      if (window.showToast) window.showToast('Profile avatar updated!', 'success', 2500);
-    } catch (e) {
-      if (window.showToast) window.showToast('Failed to change avatar', 'error', 3000);
     }
   };
 
@@ -5210,7 +5198,7 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
     const providerName = document.getElementById('profile-provider-name');
     const uidText = document.getElementById('profile-uid-text');
 
-    const activePfp = window.getActiveUserAvatar ? window.getActiveUserAvatar(user) : (user?.avatar || '/pulse-logo.png');
+    const activePfp = window.getActiveUserAvatar ? window.getActiveUserAvatar(user) : (user?.avatar || './pulse-logo.png');
     if (avatarEl) avatarEl.src = activePfp;
     const pfpPreview = document.getElementById('pfp-modal-preview-img');
     if (pfpPreview) pfpPreview.src = activePfp;
@@ -5303,40 +5291,71 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
   // ---------------------------------------------------------------------------
   // PROFILE AVATAR & GOOGLE PFP MANAGEMENT (Circled Avatar & Live Customizer)
   // ---------------------------------------------------------------------------
+  function normalizeProfileAvatarUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed || trimmed.includes('api.dicebear.com')) return '';
+    if (trimmed === '/pulse-logo.png' || trimmed === './pulse-logo.png') return './pulse-logo.png';
+    if (trimmed === '/pulse-logo.svg' || trimmed === './pulse-logo.svg') return './pulse-logo.svg';
+    if (trimmed.startsWith('/avatars/')) return '.' + trimmed;
+    return trimmed;
+  }
+
+  function isDefaultProfileLogo(url) {
+    return !url || url === './pulse-logo.png' || url === './pulse-logo.svg';
+  }
+
   window.getActiveUserAvatar = function(user) {
-    const custom = localStorage.getItem('pulse_custom_avatar');
-    if (custom && custom.startsWith('data:image')) {
+    const custom = normalizeProfileAvatarUrl(localStorage.getItem('pulse_custom_avatar'));
+    if (
+      custom &&
+      (custom.startsWith('data:image') || custom.startsWith('./avatars/') || custom.startsWith('https://') || custom.startsWith('http://'))
+    ) {
       return custom;
     }
     const currentUser = user || (typeof getStoredUser === 'function' ? getStoredUser() : null);
-    if (currentUser && currentUser.avatar && !currentUser.avatar.includes('dicebear.com/7.x/bottts')) {
-      return currentUser.avatar;
+    const userAvatar = normalizeProfileAvatarUrl(currentUser && currentUser.avatar);
+    if (userAvatar) {
+      return userAvatar;
     }
     try {
       const session = JSON.parse(localStorage.getItem('pulse_user_session') || '{}');
-      if (session && session.avatar && !session.avatar.includes('dicebear.com/7.x/bottts')) {
-        return session.avatar;
+      const sessionAvatar = normalizeProfileAvatarUrl(session && session.avatar);
+      if (sessionAvatar) {
+        return sessionAvatar;
       }
     } catch (_) {}
-    return '/pulse-logo.png';
+    return './pulse-logo.png';
   };
 
   window.applyUserPfp = function(photoUrl) {
-    const pfp = photoUrl || window.getActiveUserAvatar();
-    
+    const pfp = normalizeProfileAvatarUrl(photoUrl) || window.getActiveUserAvatar();
+    const showHeaderPhoto = !isDefaultProfileLogo(pfp);
+
     // 1. Desktop Header Circular Profile Button
     const headerImg = document.getElementById('header-user-pfp');
     const headerFallback = document.getElementById('header-user-icon-fallback');
-    if (headerImg && pfp) {
-      headerImg.src = pfp;
-      headerImg.classList.remove('hidden');
-      if (headerFallback) headerFallback.classList.add('hidden');
+    if (headerImg) {
+      if (showHeaderPhoto) {
+        headerImg.src = pfp;
+        headerImg.classList.remove('hidden');
+        if (headerFallback) headerFallback.classList.add('hidden');
+      } else {
+        headerImg.removeAttribute('src');
+        headerImg.classList.add('hidden');
+        if (headerFallback) headerFallback.classList.remove('hidden');
+      }
     }
 
     // 2. Mobile Header Circular Profile Button
     const mobileBtn = document.getElementById('mobile-header-profile-btn');
-    if (mobileBtn && pfp) {
-      mobileBtn.innerHTML = `<img src="${pfp}" alt="Profile" referrerpolicy="no-referrer" onerror="this.outerHTML='<i class=\\\'fa-solid fa-circle-user\\\'></i>'" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block; margin: 0; padding: 0;">`;
+    if (mobileBtn) {
+      if (showHeaderPhoto) {
+        const safePfp = escapeHtml(pfp);
+        mobileBtn.innerHTML = `<img src="${safePfp}" alt="Profile" data-no-heal="true" referrerpolicy="no-referrer" onerror="this.outerHTML='<i class=\\\'fa-solid fa-circle-user\\\'></i>'" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block; margin: 0; padding: 0;">`;
+      } else {
+        mobileBtn.innerHTML = `<i class="fa-solid fa-circle-user"></i>`;
+      }
     }
 
     // 3. Profile Hero Modal
@@ -5698,11 +5717,11 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
       }
     } catch (_) {}
 
-    if (!googlePhoto && user && user.provider === 'google' && user.avatar && !user.avatar.includes('dicebear')) {
-      googlePhoto = user.avatar;
+    if (!googlePhoto && user && user.provider === 'google' && user.avatar && !user.avatar.includes('api.dicebear.com')) {
+      googlePhoto = normalizeProfileAvatarUrl(user.avatar);
     }
 
-    const targetAvatar = googlePhoto || '/pulse-logo.png';
+    const targetAvatar = googlePhoto || './pulse-logo.png';
     if (typeof updateUserProfile === 'function') {
       updateUserProfile({ avatar: targetAvatar });
     }
@@ -5714,18 +5733,19 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
   };
 
   window.selectPresetAvatar = function(avatarUrl, name) {
-    if (!avatarUrl) return;
+    const normalizedUrl = normalizeProfileAvatarUrl(avatarUrl);
+    if (!normalizedUrl) return;
 
     // 1. Persist to local storage
-    localStorage.setItem('pulse_custom_avatar', avatarUrl);
+    localStorage.setItem('pulse_custom_avatar', normalizedUrl);
 
     // 2. Sync with user profile state
     if (typeof updateUserProfile === 'function') {
-      updateUserProfile({ avatar: avatarUrl });
+      updateUserProfile({ avatar: normalizedUrl });
     }
 
     // 3. Immediately apply to header and modals
-    window.applyUserPfp(avatarUrl);
+    window.applyUserPfp(normalizedUrl);
 
     // 4. Close modal and notify
     window.closePfpOptionsModal();
@@ -5741,12 +5761,20 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
     const pfpFallback = document.getElementById('header-user-icon-fallback');
 
     const currentUser = user || (typeof getStoredUser === 'function' ? getStoredUser() : null);
-    const isRealUser = currentUser && (currentUser.provider === 'google' || currentUser.provider === 'email');
+    const isRealUser = currentUser && (currentUser.provider === 'google' || currentUser.provider === 'email' || currentUser.provider === 'phone');
     const avatarUrl = window.getActiveUserAvatar(currentUser);
-    const hasPhoto = avatarUrl && (avatarUrl.startsWith('data:image') || avatarUrl.startsWith('http') || avatarUrl.startsWith('/'));
+    const hasCustomAvatar = !!normalizeProfileAvatarUrl(localStorage.getItem('pulse_custom_avatar'));
+    const hasPhoto = avatarUrl && !isDefaultProfileLogo(avatarUrl) && (
+      avatarUrl.startsWith('data:image') ||
+      avatarUrl.startsWith('http://') ||
+      avatarUrl.startsWith('https://') ||
+      avatarUrl.startsWith('./') ||
+      avatarUrl.startsWith('/')
+    );
+    const showHeaderPhoto = hasPhoto && (isRealUser || hasCustomAvatar);
 
     if (desktopBtn) {
-      if (hasPhoto && (isRealUser || localStorage.getItem('pulse_custom_avatar'))) {
+      if (showHeaderPhoto) {
         if (pfpImg) {
           pfpImg.src = avatarUrl;
           pfpImg.classList.remove('hidden');
@@ -5755,6 +5783,7 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
         desktopBtn.title = `Signed in as ${currentUser.name || 'Listener'} - Click for Profile`;
       } else {
         if (pfpImg) {
+          pfpImg.removeAttribute('src');
           pfpImg.classList.add('hidden');
         }
         if (pfpFallback) pfpFallback.classList.remove('hidden');
@@ -5763,8 +5792,9 @@ Keywords=music;stream;audio;lossless;karaoke;lyrics;pulse;
     }
 
     if (mobileBtn) {
-      if (hasPhoto && (isRealUser || localStorage.getItem('pulse_custom_avatar'))) {
-        mobileBtn.innerHTML = `<img src="${avatarUrl}" alt="Profile" referrerpolicy="no-referrer" onerror="this.outerHTML='<i class=\\\'fa-solid fa-circle-user\\\'></i>'" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block; margin: 0; padding: 0;">`;
+      if (showHeaderPhoto) {
+        const safeAvatarUrl = escapeHtml(avatarUrl);
+        mobileBtn.innerHTML = `<img src="${safeAvatarUrl}" alt="Profile" data-no-heal="true" referrerpolicy="no-referrer" onerror="this.outerHTML='<i class=\\\'fa-solid fa-circle-user\\\'></i>'" style="position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block; margin: 0; padding: 0;">`;
         mobileBtn.title = `Signed in as ${currentUser.name || 'Listener'} - Click for Profile`;
       } else {
         mobileBtn.innerHTML = `<i class="fa-solid fa-circle-user"></i>`;

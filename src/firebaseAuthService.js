@@ -1,6 +1,7 @@
 import { initFirebase, firebase } from './firebase.js';
 
 const STORAGE_KEY = 'pulse_user_session';
+const DEFAULT_AVATAR = './pulse-logo.png';
 
 export function getStoredUser() {
   try {
@@ -13,7 +14,7 @@ export function getStoredUser() {
     uid: `guest-${Date.now()}`,
     name: 'Guest Listener',
     email: 'guest@pulse.app',
-    avatar: `https://api.dicebear.com/7.x/bottts/svg?seed=guest`,
+    avatar: DEFAULT_AVATAR,
     provider: 'anonymous'
   };
   setStoredUser(guest);
@@ -67,7 +68,7 @@ export async function signUpWithEmail(email, password, displayName = '') {
         uid: res.user.uid,
         name: displayName || res.user.displayName || email.split('@')[0],
         email: res.user.email,
-        avatar: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName || email)}&backgroundColor=8b5cf6`,
+        avatar: DEFAULT_AVATAR,
         provider: 'email'
       };
       setStoredUser(user);
@@ -83,7 +84,7 @@ export async function signUpWithEmail(email, password, displayName = '') {
     uid: `user-${Date.now()}`,
     name: displayName || email.split('@')[0] || 'Listener',
     email: email,
-    avatar: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName || email)}&backgroundColor=8b5cf6`,
+    avatar: DEFAULT_AVATAR,
     provider: 'email'
   };
   setStoredUser(user);
@@ -108,7 +109,7 @@ export async function signInWithEmail(email, password) {
         uid: res.user.uid,
         name: res.user.displayName || email.split('@')[0],
         email: res.user.email,
-        avatar: res.user.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(email)}&backgroundColor=8b5cf6`,
+        avatar: res.user.photoURL || DEFAULT_AVATAR,
         provider: 'email'
       };
       setStoredUser(user);
@@ -126,7 +127,7 @@ export async function signInWithEmail(email, password) {
     uid: `user-${Date.now()}`,
     name: email.split('@')[0] || 'Listener',
     email: email,
-    avatar: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(email)}&backgroundColor=8b5cf6`,
+    avatar: DEFAULT_AVATAR,
     provider: 'email'
   };
   setStoredUser(user);
@@ -163,7 +164,7 @@ export async function signInWithGoogle() {
               uid: res.user.uid,
               name: res.user.displayName || 'Google Listener',
               email: res.user.email,
-              avatar: res.user.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(res.user.displayName || 'User')}&backgroundColor=8b5cf6`,
+              avatar: res.user.photoURL || DEFAULT_AVATAR,
               provider: 'google'
             };
             setStoredUser(user);
@@ -213,7 +214,7 @@ export async function signInWithGoogle() {
           uid: u.uid,
           name: u.displayName || 'Google Listener',
           email: u.email,
-          avatar: u.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(u.displayName || 'User')}&backgroundColor=8b5cf6`,
+          avatar: u.photoURL || DEFAULT_AVATAR,
           provider: 'google'
         };
         setStoredUser(user);
@@ -254,7 +255,7 @@ export async function signInWithGoogle() {
             uid: u.uid,
             name: u.displayName || 'Google Listener',
             email: u.email,
-            avatar: u.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(u.displayName || 'User')}&backgroundColor=8b5cf6`,
+            avatar: u.photoURL || DEFAULT_AVATAR,
             provider: 'google'
           };
           setStoredUser(user);
@@ -304,7 +305,7 @@ export async function signInWithGoogle() {
           uid: u.uid,
           name: u.displayName || 'Google Listener',
           email: u.email,
-          avatar: u.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(u.displayName || 'User')}&backgroundColor=8b5cf6`,
+          avatar: u.photoURL || DEFAULT_AVATAR,
           provider: 'google'
         };
         setStoredUser(user);
@@ -318,7 +319,7 @@ export async function signInWithGoogle() {
       uid: res.user.uid,
       name: res.user.displayName || 'Google User',
       email: res.user.email,
-      avatar: res.user.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(res.user.displayName || 'User')}&backgroundColor=8b5cf6`,
+      avatar: res.user.photoURL || DEFAULT_AVATAR,
       provider: 'google'
     };
     setStoredUser(user);
@@ -462,7 +463,7 @@ export async function verifyPhoneOtp(verificationCode) {
       name: displayName,
       email: firebaseUser.email || `${firebaseUser.phoneNumber || firebaseUser.uid}@pulse.app`,
       phoneNumber: firebaseUser.phoneNumber || '',
-      avatar: firebaseUser.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(formattedPhone)}&backgroundColor=10b981`,
+      avatar: firebaseUser.photoURL || DEFAULT_AVATAR,
       provider: 'phone'
     };
 
@@ -505,7 +506,7 @@ export async function signInAnonymously() {
         uid: res.user.uid,
         name: 'Guest Listener',
         email: 'guest@pulse.app',
-        avatar: `https://api.dicebear.com/7.x/bottts/svg?seed=${res.user.uid}`,
+        avatar: DEFAULT_AVATAR,
         provider: 'anonymous'
       };
       setStoredUser(user);
@@ -521,7 +522,7 @@ export async function signInAnonymously() {
     uid: guestId,
     name: 'Guest Listener',
     email: 'guest@pulse.app',
-    avatar: `https://api.dicebear.com/7.x/bottts/svg?seed=${guestId}`,
+    avatar: DEFAULT_AVATAR,
     provider: 'anonymous'
   };
   setStoredUser(user);
@@ -556,6 +557,9 @@ export async function signOut() {
   // Allow auth state observers and persistence to settle cleanly
   await new Promise(r => setTimeout(r, 100));
 
+  try {
+    localStorage.removeItem('pulse_custom_avatar');
+  } catch (e) {}
   setStoredUser(null);
   return getStoredUser();
 }
@@ -571,14 +575,23 @@ export async function updateUserProfile(updates = {}) {
   setStoredUser(updatedUser);
 
   const { auth, db } = initFirebase();
-  if (auth && auth.currentUser && updates.name && auth.currentUser.updateProfile) {
-    try {
-      await auth.currentUser.updateProfile({
-        displayName: updates.name,
-        photoURL: updates.avatar || auth.currentUser.photoURL
-      });
-    } catch (e) {
-      console.warn('[FirebaseAuth] Profile update error:', e.message);
+  if (auth && auth.currentUser && auth.currentUser.updateProfile) {
+    const profilePatch = {};
+    if (updates.name) profilePatch.displayName = updates.name;
+    if (
+      updates.avatar &&
+      typeof updates.avatar === 'string' &&
+      /^https?:\/\//i.test(updates.avatar) &&
+      updates.avatar.length < 1800
+    ) {
+      profilePatch.photoURL = updates.avatar;
+    }
+    if (Object.keys(profilePatch).length > 0) {
+      try {
+        await auth.currentUser.updateProfile(profilePatch);
+      } catch (e) {
+        console.warn('[FirebaseAuth] Profile update error:', e.message);
+      }
     }
   }
 
@@ -733,7 +746,7 @@ export function setupNativeAuthSync() {
           uid: res.user.uid,
           name: res.user.displayName || (isGoogle ? 'Google Listener' : 'Listener'),
           email: res.user.email || 'user@pulse.app',
-          avatar: res.user.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(res.user.displayName || res.user.email || 'User')}&backgroundColor=8b5cf6`,
+          avatar: res.user.photoURL || DEFAULT_AVATAR,
           provider: isGoogle ? 'google' : (res.user.isAnonymous ? 'anonymous' : 'email')
         };
         setStoredUser(user);
@@ -762,7 +775,7 @@ export function setupNativeAuthSync() {
           name: displayName,
           email: email,
           phoneNumber: firebaseUser.phoneNumber || '',
-          avatar: firebaseUser.photoURL || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName)}&backgroundColor=${isPhone ? '10b981' : '8b5cf6'}`,
+          avatar: firebaseUser.photoURL || DEFAULT_AVATAR,
           provider: provider
         };
         setStoredUser(user);
