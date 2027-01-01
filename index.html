@@ -120,7 +120,7 @@
       <!-- Animated glowing logo -->
       <div class="auth-gate-logo-wrapper">
         <div class="auth-gate-logo-glow"></div>
-        <img src="/pulse-logo.png" onerror="this.onerror=null; this.src='/pulse-logo.svg';" alt="Pulse Music" class="auth-gate-logo">
+        <img src="./pulse-logo.png" onerror="this.onerror=null; this.src='./pulse-logo.svg';" alt="Pulse Music" class="auth-gate-logo">
       </div>
 
       <span class="auth-gate-badge"><i class="fa-solid fa-bolt"></i> HIGH-FIDELITY AUDIO PLATFORM</span>
@@ -182,7 +182,7 @@
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-logo" title="Pulse Music">
-          <img src="/pulse-logo.png" onerror="this.onerror=null; this.src='/pulse-logo.svg';" alt="Pulse Logo" class="brand-logo-img" style="width: 44px; height: 44px; object-fit: contain;">
+          <img src="./pulse-logo.png" onerror="this.onerror=null; this.src='./pulse-logo.svg';" alt="Pulse Logo" class="brand-logo-img" style="width: 44px; height: 44px; object-fit: contain;">
         </div>
       </div>
 
@@ -263,7 +263,7 @@
 
             <!-- Profile & Settings Button (Desktop & Universal Circular Avatar) -->
             <button id="header-auth-btn" class="header-profile-circle-btn" onclick="window.openAuthModal()" title="View Profile & Settings" aria-label="Profile">
-              <img id="header-user-pfp" class="header-pfp-img hidden" src="" alt="Profile" referrerpolicy="no-referrer" onerror="this.classList.add('hidden'); document.getElementById('header-user-icon-fallback')?.classList.remove('hidden');">
+              <img id="header-user-pfp" class="header-pfp-img hidden" src="" alt="Profile" data-no-heal="true" referrerpolicy="no-referrer" onerror="this.classList.add('hidden'); document.getElementById('header-user-icon-fallback')?.classList.remove('hidden');">
               <span id="header-user-icon-fallback" class="header-pfp-fallback"><i class="fa-solid fa-circle-user"></i></span>
             </button>
 
@@ -661,7 +661,7 @@
 
       <!-- Left: Track Cover & Info (Clicking toggles Fullscreen) -->
       <div class="player-left song-info" onclick="window.PulsePlaybar && window.PulsePlaybar.toggleFullscreen()" title="Click to Maximize Player">
-        <img id="player-thumb" src="/pulse-logo.png" alt="Pulse Music" class="player-thumb album-art player-thumb-idle" onerror="this.onerror=null; this.src='/pulse-logo.png';">
+        <img id="player-thumb" src="./pulse-logo.png" alt="Pulse Music" class="player-thumb album-art player-thumb-idle" onerror="this.onerror=null; this.src='./pulse-logo.png';">
         <div class="player-info song-text">
           <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
             <span id="player-title" class="player-title song-title player-title-empty">Select a song to play</span>
@@ -1183,7 +1183,7 @@
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
         <div style="display: flex; align-items: center; gap: 0.85rem;">
           <div style="position: relative; width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #a855f7 0%, #06b6d4 100%); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 20px rgba(168,85,247,0.4);">
-            <img src="/pulse-logo.png" onerror="this.onerror=null; this.src='/pulse-logo.svg';" alt="Pulse Logo" style="width: 38px; height: 38px; object-fit: contain;">
+            <img src="./pulse-logo.png" onerror="this.onerror=null; this.src='./pulse-logo.svg';" alt="Pulse Logo" style="width: 38px; height: 38px; object-fit: contain;">
           </div>
           <div>
             <h3 style="font-size: 1.4rem; font-weight: 800; color: #fff; margin: 0;">Pulse Music Everywhere</h3>
@@ -1421,7 +1421,7 @@
 
       <!-- Pulse App Icon Preview -->
       <div style="width: 72px; height: 72px; margin: 0 auto 1rem auto; border-radius: 18px; background: linear-gradient(135deg, #a855f7 0%, #06b6d4 100%); display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 30px rgba(168, 85, 247, 0.45); padding: 6px;">
-        <img src="/pulse-logo.png" onerror="this.onerror=null; this.src='/pulse-logo.svg';" alt="Pulse Music" style="width: 100%; height: 100%; object-fit: contain;">
+        <img src="./pulse-logo.png" onerror="this.onerror=null; this.src='./pulse-logo.svg';" alt="Pulse Music" style="width: 100%; height: 100%; object-fit: contain;">
       </div>
 
       <h3 style="font-size: 1.35rem; font-weight: 800; color: #fff; margin-bottom: 0.35rem;">Install Pulse on iPhone &amp; iPad</h3>
@@ -1522,7 +1522,7 @@
         <div style="margin-bottom: 1.25rem;">
           <span style="font-size: 0.75rem; font-weight: 800; color: var(--accent-purple); text-transform: uppercase; letter-spacing: 0.05em; display: block; margin-bottom: 0.5rem;">Now Playing</span>
           <div id="drawer-now-playing-card" style="display: flex; align-items: center; gap: 0.85rem; padding: 0.75rem; border-radius: 14px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);">
-            <img id="drawer-np-thumb" src="/pulse-logo.png" alt="thumb" style="width: 48px; height: 48px; border-radius: 10px; object-fit: contain; padding: 4px; background: rgba(255,255,255,0.04);" onerror="this.onerror=null; this.src='/pulse-logo.png';">
+            <img id="drawer-np-thumb" src="./pulse-logo.png" alt="thumb" style="width: 48px; height: 48px; border-radius: 10px; object-fit: contain; padding: 4px; background: rgba(255,255,255,0.04);" onerror="this.onerror=null; this.src='./pulse-logo.png';">
             <div style="flex: 1; min-width: 0;">
               <div id="drawer-np-title" style="font-size: 0.95rem; font-weight: 800; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">No Track Playing</div>
               <div id="drawer-np-artist" style="font-size: 0.8rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Select a song to play</div>
@@ -1634,7 +1634,7 @@
       <!-- Profile Header Hero Card -->
       <div class="profile-hero-card" style="display: flex; gap: 1.25rem; align-items: center; padding-bottom: 1.5rem; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 1.25rem;">
         <div class="profile-avatar-wrapper" style="position: relative; flex-shrink: 0; width: 80px; height: 80px; cursor: pointer;" onclick="window.openPfpOptionsModal()" title="Customize Profile Picture">
-          <img id="auth-user-avatar" src="/pulse-logo.png" referrerpolicy="no-referrer" onerror="this.onerror=null; this.src='/pulse-logo.svg';" alt="User Avatar" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; border: 2.5px solid rgba(255, 255, 255, 0.2); box-shadow: 0 6px 24px rgba(0,0,0,0.6);">
+          <img id="auth-user-avatar" src="./pulse-logo.png" data-no-heal="true" referrerpolicy="no-referrer" onerror="this.onerror=null; this.src='./pulse-logo.svg';" alt="User Avatar" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; border: 2.5px solid rgba(255, 255, 255, 0.2); box-shadow: 0 6px 24px rgba(0,0,0,0.6);">
           <div style="position: absolute; bottom: 0; right: 0; width: 28px; height: 28px; border-radius: 50%; background: #ffffff; color: #000; display: flex; align-items: center; justify-content: center; font-size: 0.72rem; box-shadow: 0 2px 8px rgba(0,0,0,0.6); border: 2px solid #0b0d17;">
             <i class="fa-solid fa-camera"></i>
           </div>
@@ -1959,7 +1959,7 @@
 
       <!-- Live Preview & Camera Viewfinder Circle -->
       <div style="position: relative; width: 140px; height: 140px; margin: 0 auto 1.5rem auto; border-radius: 50%; padding: 4px; border: 2px dashed rgba(255,255,255,0.3); background: #000; overflow: hidden;">
-        <img id="pfp-modal-preview-img" src="/pulse-logo.png" referrerpolicy="no-referrer" alt="Preview" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block;">
+        <img id="pfp-modal-preview-img" src="./pulse-logo.png" data-no-heal="true" referrerpolicy="no-referrer" alt="Preview" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; object-position: center; display: block;">
         <video id="pfp-modal-live-video" autoplay playsinline muted style="display: none; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; transform: scaleX(-1); background: #000;"></video>
         <div id="pfp-camera-shutter-flash" style="display: none; position: absolute; inset: 0; background: #ffffff; border-radius: 50%; z-index: 5;"></div>
       </div>
@@ -1985,23 +1985,23 @@
           <i class="fa-solid fa-wand-magic-sparkles" style="color: #38bdf8;"></i> Or Pick an Instant Studio Avatar
         </div>
         <div style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; justify-items: center;">
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-dj.svg', 'Cyber DJ')" title="Cyber DJ">
-            <img src="/avatars/avatar-dj.svg" alt="Cyber DJ" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-dj.svg', 'Cyber DJ')" title="Cyber DJ">
+            <img src="./avatars/avatar-dj.svg" alt="Cyber DJ" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-vinyl.svg', 'Cosmic Vinyl')" title="Cosmic Vinyl">
-            <img src="/avatars/avatar-vinyl.svg" alt="Cosmic Vinyl" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-vinyl.svg', 'Cosmic Vinyl')" title="Cosmic Vinyl">
+            <img src="./avatars/avatar-vinyl.svg" alt="Cosmic Vinyl" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-equalizer.svg', 'Neon Beats')" title="Neon Beats">
-            <img src="/avatars/avatar-equalizer.svg" alt="Neon Beats" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-equalizer.svg', 'Neon Beats')" title="Neon Beats">
+            <img src="./avatars/avatar-equalizer.svg" alt="Neon Beats" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-synthwave.svg', 'Synthwave')" title="Synthwave">
-            <img src="/avatars/avatar-synthwave.svg" alt="Synthwave" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-synthwave.svg', 'Synthwave')" title="Synthwave">
+            <img src="./avatars/avatar-synthwave.svg" alt="Synthwave" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-lofi.svg', 'Lo-Fi Night')" title="Lo-Fi Night">
-            <img src="/avatars/avatar-lofi.svg" alt="Lo-Fi Night" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-lofi.svg', 'Lo-Fi Night')" title="Lo-Fi Night">
+            <img src="./avatars/avatar-lofi.svg" alt="Lo-Fi Night" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
-          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('/avatars/avatar-rock.svg', 'Electric Rock')" title="Electric Rock">
-            <img src="/avatars/avatar-rock.svg" alt="Electric Rock" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
+          <button type="button" class="preset-avatar-btn" onclick="window.selectPresetAvatar('./avatars/avatar-rock.svg', 'Electric Rock')" title="Electric Rock">
+            <img src="./avatars/avatar-rock.svg" alt="Electric Rock" data-no-heal="true" style="width: 44px; height: 44px; border-radius: 50%; display: block;">
           </button>
         </div>
       </div>
